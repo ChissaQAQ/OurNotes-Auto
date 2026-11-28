@@ -1,5 +1,6 @@
 """GameNavigator：用画面 OCR 夹具模拟游戏的状态机测试 + 真实 OCR 读取结算页截图。"""
 
+import dataclasses
 import json
 import math
 import re
@@ -776,6 +777,28 @@ def test_video_skip_is_confirmed(monkeypatch):
     assert nav.ensure_in_game() == navigator.Screen.HOME
     assert [s for s, _ in game.taps] == ["birthday", "video_skip_confirm"]
     assert tapped(game, VIDEO_OK, radius=2) == ["video_skip_confirm"]  # 按 OCR 到的 OK 的位置点
+
+
+def test_pass_daily_bonus_is_dismissed(monkeypatch, caplog):
+    """#148：通行证的每日特典「已领取以下道具。星钻 x60」，标题不带「奖励」。和别的「领取奖励」弹窗一样点 OK；
+    以前因为列表里有「星钻」不点，150 秒后重启游戏。"""
+    monkeypatch.setitem(TRANSITIONS, "pass_daily_bonus", [((638, 657), "home")])
+    game = FakeGame("pass_daily_bonus")
+    nav = make_nav(game, game, game)
+    with caplog.at_level("WARNING"):
+        assert nav.ensure_in_game() == navigator.Screen.HOME
+    assert [s for s, _ in game.taps] == ["pass_daily_bonus"]
+    assert tapped(game, (638, 657), radius=4) == ["pass_daily_bonus"]  # 按 OCR 到的 OK 的位置点
+    assert "没见过的弹窗" not in caplog.text and "认不出" not in caplog.text
+
+
+def test_reward_claimed_text_only_counts_under_the_title():
+    """「已领取以下道具」只在弹窗标题下面、底部中间又只有 OK 时才算「获得奖励」：在别处、或者没有 OK 的不算。"""
+    items = load_items("pass_daily_bonus")
+    assert classify(items) is Screen.REWARD
+    assert classify([it for it in items if it.text != "OK"]) is Screen.UNKNOWN
+    moved = [dataclasses.replace(it, y=it.y + 300) if "已领取" in it.text else it for it in items]
+    assert classify(moved) is Screen.UNKNOWN  # 还有「星钻」：不当成只有 OK 的弹窗去点
 
 
 def test_video_skip_ok_unreadable_taps_its_usual_place(monkeypatch):

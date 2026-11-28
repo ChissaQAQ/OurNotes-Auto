@@ -202,6 +202,8 @@ UNLOCK_CLOSE_ROI: Rect = (440, 530, 400, 100)
 NEW_SONG_ROI: Rect = (440, 60, 400, 100)
 # 只有「OK」的弹窗顶部的标题：「获得奖励」「领取奖励」（两种弹窗标题高度不同）、GRADE UP 大字
 REWARD_ROI: Rect = (440, 10, 400, 160)
+# 领到东西后的确认弹窗，标题下面的一句（列表里是已经到手的东西，有星钻也只是到手的星钻；底部只有 OK）
+REWARD_CLAIMED_TEXT = "已领取以下道具"
 # 结算页右下角的「下一步」
 NEXT_ROI: Rect = (980, 630, 260, 60)
 # 主界面底部一排入口的文字（右边的「演出」在大图标上，不在这个范围）
@@ -457,7 +459,8 @@ def classify(items: list[OcrItem]) -> Screen:
     if (it := find(items, "追加", NEW_SONG_ROI)) and "乐曲" in it.text:
         return Screen.NEW_SONG
     if find(items, "OK", CLOSE_ROI, exact=True):
-        if find(items, "奖励", REWARD_ROI):
+        # 标题不带「奖励」的也有（通行证的每日特典「…通行证～Premium～每日特典」，#148）：标题下面那句都是「已领取以下道具。」
+        if find(items, "奖励", REWARD_ROI) or find(items, REWARD_CLAIMED_TEXT, REWARD_ROI):
             return Screen.REWARD
         if find(items, "GRADE", REWARD_ROI):
             return Screen.GRADE_UP

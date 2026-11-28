@@ -1,3 +1,12 @@
+# What's New in v0.2.8.2
+
+- Fixed the daily bonus popup shown to accounts with a Premium pass (a list of items already received, with only an OK button) not being recognized, which left the tool stuck until it restarted the game (#148). It is now handled like the other reward popups: OK is tapped. Based on the screenshot in the report; not yet verified on a real device
+- Watch Ads: when the gacha page opens on a gacha that uses tickets (the top right shows the ticket count instead of Stars), CM gacha ended in an error. The CM gacha banner on the left is now selected first
+- Watch Ads: when Studio Practice rewards have not been claimed, tapping a band logo only brings up a message asking to claim them first, and Studio Practice SKIP ended in an error. "Claim All" is now tapped first
+- New songs: Dramaturgy, Kaisou and Reflection Implies a Contradiction come with their titles, jackets and charts bundled; they are ready to play after the update without downloading anything extra
+
+Full release notes: https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.2.8.2
+
 # What's New in v0.2.8.1
 
 - Watch Ads: when the game account has a perk that skips ads (a pass, for example), choosing to watch an ad plays no ad and grants the reward right away; previously the tool waited 25 seconds, reported that the ad did not show up, and treated the item as not obtained (#146). It now recognizes that the reward has already been granted and carries on. Recover LIVE BOOST follows the log in the report; CM gacha and Studio Practice SKIP have not been verified on a real device yet

@@ -44,6 +44,8 @@ from ournotes_auto.nav.daily import (
     cm_recruit_dialog,
     cm_recruit_ok,
     free_recruit_ok,
+    gem_balance,
+    page_title,
     recruit_show,
     recruit_top,
     studio_skip_close,
@@ -52,7 +54,7 @@ from ournotes_auto.nav.daily import (
 from ournotes_auto.nav.lang import localize
 from ournotes_auto.nav.navigator import GameNavigator
 from ournotes_auto.nav.screens import ARENA_BANDS as STUDIO_BANDS
-from ournotes_auto.nav.screens import Screen, center, classify
+from ournotes_auto.nav.screens import Screen, center, classify, find
 from ournotes_auto.records import RecordStore, game_day
 from ournotes_auto.result_reader import OcrItem
 
@@ -109,6 +111,7 @@ BTN_SKIP_AD = (923, 572)
 BTN_SKIP_ITEM = (638, 572)  # SKIP 弹窗的「道具」（用 SKIP 券，不该点）
 BTN_SKIP_CLOSE = (355, 585)
 BTN_STUDIO_OK = (964, 659)
+BTN_STUDIO_CLAIM_ALL = (1119, 658)  # 地图右下角的「一键领取」
 # 录音室练习的地图拖到最左 / 最右时看得到的乐队（标志的点击位置 → 乐队），中间的两头都看得到
 STUDIO_MAPS = {
     "studio_map": {(326, 329): "dumbrock", (681, 344): "mygo", (968, 197): "avemujica"},
@@ -140,12 +143,18 @@ class AdGame:
     """同时充当截图源、触控、OCR、前台窗口和返回键。``lb`` ``cm`` ``studio`` 是今天还剩的次数，``plan`` 是接下来每次广告的样子
     （用完了就是 SIMPLE；None 是广告放不出来、什么都不弹，FAIL 是约 1 秒后弹出「广告获取失败」，
     PASS 是不放广告、约 1 秒后奖励直接到手）。``levels`` 是各乐队的练习Lv。
-    ``show``：观看 CM 招募到新成员，招募结算之前先停在展示画面上（整屏立绘，没有按钮），要点这么多下才继续。"""
+    ``show``：观看 CM 招募到新成员，招募结算之前先停在展示画面上（整屏立绘，没有按钮），要点这么多下才继续。
+    ``recruit_page``：打开招募页时选中的横幅（``recruit_ticket_banner``：用招募券的，右上角没有星钻数）。
+    ``unclaimed``：录音室练习的奖励攒着没领，先在地图上「一键领取」才进得了乐队的详情页。"""
 
     size = (1280, 720)
 
-    def __init__(self, clock, state="home", lb=2, cm=3, plan=(), studio=1, levels=LEVELS, show=0):
+    def __init__(self, clock, state="home", lb=2, cm=3, plan=(), studio=1, levels=LEVELS, show=0, recruit_page="recruit_cm_list", unclaimed=False):
         self.clock = clock
+        self.unclaimed = unclaimed  # 录音室练习的奖励攒着没领：点乐队标志不进详情页，弹出「请先领取未领取的奖励。」
+        self.toast_at: float | None = None  # 那句提示弹出的时刻
+        self.claims = 0  # 在地图上点了几次「一键领取」
+        self.recruit_page = recruit_page  # 从主界面点「招募」打开时选中的横幅
         self.state = state
         self.lb = lb
         self.cm = cm
@@ -289,6 +298,8 @@ class AdGame:
         if name == "studio_skip" and (not self.studio or self.skip_grey):
             name = "studio_skip_used"
         items = load_items(name)
+        if name in STUDIO_MAPS and self.toast_at is not None and self.clock[0] - self.toast_at < 2.0:
+            items = [*items, OcrItem(500, 347, 270, 30, "请先领取未领取的奖励。")]
         left = {"lb_recover_ad_left": self.lb, "lb_recover_ad": self.lb, "recruit_cm": self.cm}.get(self.state)
         if left is not None:
             items = [dataclasses.replace(it, text=f"还剩{left}次") if it.text.startswith("还剩") else it for it in items]
@@ -319,12 +330,17 @@ class AdGame:
             if near(BTN_LB_ADD):
                 self.state = "lb_recover_ad_left"
             elif near(BTN_RECRUIT):
-                self.state = "recruit_cm_list"
+                self.state = self.recruit_page
             elif near(BTN_STUDIO):
                 self.state = self.map
         elif s in STUDIO_MAPS:
             band = next((b for q, b in STUDIO_MAPS[s].items() if near(q)), None)
-            if band is not None:
+            if near(BTN_STUDIO_CLAIM_ALL):
+                self.claims += 1
+                self.unclaimed = False
+            elif band is not None and self.unclaimed:
+                self.toast_at = self.clock[0]
+            elif band is not None:
                 self.band, self.state = band, "studio_detail"
                 self.opened.append(band)
             elif near((164, 40)):
@@ -354,7 +370,7 @@ class AdGame:
         elif s == "lb_recovered":
             if near((640, 570)):
                 self.state = "home"
-        elif s == "recruit_cm_list":
+        elif s in ("recruit_cm_list", "recruit_ticket_banner"):
             if near(CM_BANNER):
                 self.state = "recruit_cm"
             elif near((164, 40)):
@@ -432,6 +448,8 @@ def assert_clean(game):
     for state, p in game.taps:
         if state == "recruit_cm_list":
             assert all(math.dist(p, q) > 30 for q in PAID_BUTTONS), p
+        if state == "recruit_ticket_banner":  # 用招募券的横幅：只点左侧的「观看CM招募」或回主界面
+            assert math.dist(p, CM_BANNER) < 30 or p == (164, 40), p
         if state == "recruit_cm_result":
             assert math.dist(p, BTN_AGAIN) > 30, p
         if state == "studio_detail":
@@ -871,6 +889,46 @@ def test_cm_recruit_watches_until_none_left(clock, tmp_path):
     assert [p for s, p in game.taps if s == "recruit_cm_result_last"] == [BTN_TOP_LAST]
     assert game.backs == [AD] * 3
     assert_clean(game)
+
+
+def test_cm_recruit_page_opens_on_ticket_banner(clock, caplog):
+    """招募页打开时选中的是用招募券的横幅（右上角是券数，没有星钻数，11-22 主人的日志）：先点左侧的「观看CM招募」，
+    照常看三次；不再报「没能停在招募页」。招募券的按钮没点过。"""
+    game = AdGame(clock, recruit_page="recruit_ticket_banner")
+    nav = ad_nav(game, clock)
+    with caplog.at_level("INFO", logger="ournotes_auto.nav.ads"):
+        assert nav.run_ads(["recruit"]) == []
+    assert (game.state, game.cm, game.watched) == ("home", 0, 3)
+    taps = [p for s, p in game.taps if s == "recruit_ticket_banner"]
+    assert len(taps) == 1 and math.dist(taps[0], CM_BANNER) < 30
+    assert caplog.text.count("先选中「观看CM招募」") == 1
+    assert_clean(game)
+
+
+def test_cm_banner_first_helpers():
+    """用招募券的横幅：认得出是招募页、读不到星钻数、左侧的「观看CM招募」认得出（点它）。"""
+    items = load_items("recruit_ticket_banner")
+    assert page_title(items) == "招募" and gem_balance(items) is None and ad_recruit_button(items) is None
+    assert math.dist(cm_banner(items), CM_BANNER) < 30
+    assert classify(items) is Screen.UNKNOWN
+
+
+def test_studio_skip_claims_unclaimed_rewards_first(clock, caplog):
+    """练习奖励攒满了没领（11-23 主人的日志）：点乐队标志弹出「请先领取未领取的奖励。」，先在地图上「一键领取」
+    再进详情页，照常用掉 SKIP；不再报「没有进到详情页」。"""
+    game = AdGame(clock, state="home", unclaimed=True)
+    nav = ad_nav(game, clock)
+    with caplog.at_level("INFO", logger="ournotes_auto.nav.ads"):
+        assert nav.run_ads(["studio"]) == []
+    assert (game.studio, game.claims, game.unclaimed) == (0, 1, False)
+    assert caplog.text.count("先点「一键领取」") == 1
+    assert_clean(game)
+
+
+def test_studio_unclaimed_toast_is_read():
+    """「请先领取未领取的奖励。」出在地图中间（实机截图）：还认得出是地图，读得到这句。"""
+    items = load_items("studio_map_unclaimed")
+    assert ads.studio_map(items) and find(items, ads.STUDIO_UNCLAIMED_TEXT) is not None
 
 
 def test_cm_recruit_none_left_is_not_tapped(clock):

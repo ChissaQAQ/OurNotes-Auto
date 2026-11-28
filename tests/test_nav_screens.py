@@ -139,6 +139,8 @@ def load(name: str) -> list[OcrItem]:
         ("login_bonus_talk", Screen.LOGIN_BONUS),
         ("reward", Screen.REWARD),
         ("reward_claimed", Screen.REWARD),  # 评级提升奖励，标题在更上面
+        # #148 通行证的每日特典：标题不带「奖励」，列表里是到手的星钻；夹具是报告者只截了弹窗的截图贴回原位后的 OCR
+        ("pass_daily_bonus", Screen.REWARD),
         ("checkin_reward", Screen.REWARD),  # 每周第 5 天的演出打卡奖励（选 1 个），下面只有 OK
         ("checkin", Screen.POPUP),  # 「已完成演出打卡！」，下面只有关闭
         ("checkin_done", Screen.POPUP),

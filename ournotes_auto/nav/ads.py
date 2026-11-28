@@ -61,6 +61,8 @@ from .daily import (
     cm_recruit_cancel,
     cm_recruit_dialog,
     cm_recruit_ok,
+    gem_balance,
+    has_confirm,
     page_title,
     practice_level_up,
     recruit_gift_ok,
@@ -152,6 +154,8 @@ STUDIO_LOGO_OFFSET = (10, -70)
 STUDIO_TAP_X = (60, 1220)  # 贴着画面两边的标志只露出一半，不点（地图拖到另一头时看得全）
 BTN_STUDIO_CLAIM_ALL = (1124, 658)  # 地图右下角的「一键领取」（详情页没有）
 STUDIO_CLAIM_ALL_ROI: Rect = (980, 620, 280, 80)
+# 练习奖励攒满了没领时点乐队标志不进详情页，地图中间弹出这句：先「一键领取」（和领取日常里的一样，不花东西）再点
+STUDIO_UNCLAIMED_TEXT = "请先领取未领取的奖励"
 # 地图比画面宽（左右能拖约 720px）：按住往一边拖，拖到乐队标志的位置不再变（到头了）为止，最多 STUDIO_DRAGS 次
 STUDIO_MAP_SIDES = (((300, 520), (900, 520)), ((900, 520), (300, 520)))
 STUDIO_DRAGS = 5
@@ -871,6 +875,7 @@ class AdsMixin:
         start = tapped = time.monotonic()
         good = 0
         left = None
+        claimed = False
         while time.monotonic() - start < STUDIO_OPEN_S:
             self._sleep(0.6)
             screen, items = self.look()
@@ -882,6 +887,13 @@ class AdsMixin:
                 continue
             good = 0
             if studio_map(items):
+                if not claimed and find(items, STUDIO_UNCLAIMED_TEXT) is not None:
+                    logger.info("录音室练习：游戏说要先领取未领取的奖励，先点「一键领取」")
+                    claimed = True
+                    self._claim(STUDIO_PAGE, always_lit=True)
+                    self.tap(point, "乐队（录音室练习）")
+                    start = tapped = time.monotonic()
+                    continue
                 if time.monotonic() - tapped > STUDIO_RETAP_S:
                     self.tap(point, "乐队（录音室练习）")
                     tapped = time.monotonic()
@@ -1032,6 +1044,7 @@ class AdsMixin:
 
     def _cm_page(self) -> tuple[OcrItem | None, tuple[int, int | None]]:
         """在招募页选中左侧的「观看CM招募」（没看到时往上拖列表找），返回「观看广告免费」按钮（找不到为 None）和（星钻, 付费星钻）。"""
+        self._cm_banner_first()
         _, gems = self._recruit_page()
         for attempt in range(CM_FIND_TRIES):
             button = ad_recruit_button(self._items)
@@ -1045,6 +1058,28 @@ class AdsMixin:
             self._sleep(1.0)
             _, gems = self._recruit_page()
         return ad_recruit_button(self._items), gems
+
+    def _cm_banner_first(self, timeout_s: float = 15.0) -> None:
+        """招募页打开时选中的横幅右上角不一定是星钻数（用招募券的横幅是券数，比如每天登录送券的「SR以上必得券招募」），
+        :meth:`_recruit_page` 认不出招募页。这时先点左侧的「观看CM招募」（没看到时往上拖列表找）；看得到星钻数时什么都不做。"""
+        start = time.monotonic()
+        drags = 0
+        while time.monotonic() - start < timeout_s:
+            _, items = self.look()
+            if page_title(items) == "招募" and not has_confirm(items):
+                if gem_balance(items) is not None or ad_recruit_button(items) is not None:
+                    return
+                banner = cm_banner(items)
+                if banner is not None:
+                    logger.info("招募页选中的横幅上没有星钻数（可能是用招募券的），先选中「观看CM招募」")
+                    self.tap(banner, "观看CM招募")
+                    self._sleep(1.0)
+                    return
+                if drags >= CM_FIND_TRIES - 1:
+                    return
+                self._drag(*CM_LIST_DRAG)
+                drags += 1
+            self._sleep(1.0)
 
     def _confirm_cm_recruit(self, name: str, timeout_s: float = 12.0) -> OcrItem | None:
         """点了「观看广告免费」后的「确认招募」：连续几帧都写着看广告、不会消耗星钻时返回 OK；写的不是这些就点取消、报错。
