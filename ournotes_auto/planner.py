@@ -560,6 +560,18 @@ class Planner:
                 pts = [q for q in pts if q[0] < cut - LIFT_MOVE_MS] + [(cut - LIFT_MOVE_MS, x, y), (cut, x, y)]
             elif p.slide_release_ms > 0:
                 pts.append((end + p.slide_release_ms, ex, ey))
+        if slide.guide and slide.tail is SlideTail.NONE and not slide.checkpoints:
+            # 只有起点有判定的引导线（GuideBeginTrace 等：起点按着经过就算判定，之后整条线没有判定点）：
+            # 按到起点判定完就松手。以前一直按住到终点：100119 EXPERT 59 秒处 14 条 2 秒多的线把 10 个
+            # 触点占满，后面真正的追踪音符分不到触点被丢掉（#152）
+            if slide.head is SlideHead.FLICK:  # 划出、回到路径上之后再松手
+                cut = start + p.flick_duration_ms + p.head_flick_return_ms + p.trace_hold_ms
+            elif slide.head is SlideHead.TAP:
+                cut = start + p.tap_hold_ms
+            else:
+                cut = start + p.trace_hold_ms
+            cut = min(cut, end + p.trace_hold_ms)  # 本来就更短的线不拉长
+            pts = [q for q in pts if q[0] <= cut] + [(cut, *at(cut)[1:])]
         if lead > 0:
             pts.insert(0, (pts[0][0] - lead, pts[0][1], pts[0][2]))
         return Gesture(pts, source=f"slide#{slide.id}@{start:.0f}-{end:.0f}", order=slide.order)

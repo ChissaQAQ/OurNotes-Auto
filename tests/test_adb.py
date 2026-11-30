@@ -6,8 +6,8 @@ from ournotes_auto.config import INTL_PACKAGE, INTL_PLAY_PACKAGE, JP_PACKAGE, De
 from ournotes_auto.device import adb
 
 
-def fake_adb(monkeypatch, installed=(), running=(), error=None, focus=None):
-    """假的 adb：``pm list packages <过滤>`` 列出 ``installed`` 里含过滤串的，``pidof`` 只对 ``running`` 里的有输出；
+def fake_adb(monkeypatch, installed=(), running=(), error=None, focus=None, pm_timeout=False):
+    """假的 adb：``pm list packages <过滤>`` 列出 ``installed`` 里含过滤串的（``pm_timeout`` 时超时），``pidof`` 只对 ``running`` 里的有输出；
     ``dumpsys window`` 里获得焦点的窗口属于 ``focus``（None 时没有这一行）；
     ``error`` 不为空时连接就抛出它。返回执行过的 shell 命令。"""
     calls = []
@@ -19,6 +19,8 @@ def fake_adb(monkeypatch, installed=(), running=(), error=None, focus=None):
         def run(*args, check=True):
             cmd = args[3:]  # 去掉 -s <serial> shell
             calls.append(cmd)
+            if cmd[:3] == ("pm", "list", "packages") and pm_timeout:
+                raise subprocess.TimeoutExpired(args, 15)
             if cmd[:3] == ("pm", "list", "packages"):
                 out = "".join(f"package:{p}\n" for p in installed if cmd[3] in p)
             elif cmd[0] == "pidof":
@@ -26,6 +28,8 @@ def fake_adb(monkeypatch, installed=(), running=(), error=None, focus=None):
             elif cmd == ("dumpsys", "window"):
                 out = f"  mCurrentFocus=Window{{f1250d0 u0 {focus}/{focus}.MainActivity}}\n" if focus else ""
             elif cmd == ("input", "keyevent", "4"):
+                out = ""
+            elif cmd[:2] == ("am", "force-stop"):
                 out = ""
             elif cmd[0] == "monkey":
                 if cmd[2] not in installed:
@@ -82,13 +86,41 @@ def test_resolve_package_adb_error(monkeypatch):
 
 
 def test_start_app_not_installed(monkeypatch):
-    """游戏没装时说清楚，而不是抛 monkey 的退出码（#62）"""
+    """游戏没装时说清楚，而不是抛 monkey 的退出码（#62）；国际服两个包名都没装时报配置的那个（#151 的退路只在
+    另一个能启动时改用它）。"""
     from ournotes_auto.context import SetupError
 
     fake_adb(monkeypatch, installed=(INTL_PLAY_PACKAGE,))
     assert adb.start_app(DeviceConfig(package=INTL_PLAY_PACKAGE))
+    with pytest.raises(SetupError, match=f"没装 {JP_PACKAGE}"):
+        adb.start_app(DeviceConfig(package=JP_PACKAGE))
+    fake_adb(monkeypatch, installed=())
     with pytest.raises(SetupError, match=f"没装 {INTL_PACKAGE}"):
         adb.start_app(DeviceConfig(package=INTL_PACKAGE))
+
+
+def test_start_app_tries_the_other_intl_package(monkeypatch):
+    """#151：adb 慢、``pm list packages`` 超时问不出装的是哪个版本时，启动撞在没装的那个上也会改用另一个
+    国际服包名，并更新配置。没经过 resolve_package、配置的就是没装的那个时同样兜底。"""
+    cfg = DeviceConfig(package=INTL_PACKAGE)
+    calls = fake_adb(monkeypatch, installed=(INTL_PLAY_PACKAGE,), pm_timeout=True)
+    adb.resolve_package(cfg)  # 超时：不改
+    assert cfg.package == INTL_PACKAGE
+    assert adb.start_app(cfg)
+    assert cfg.package == INTL_PLAY_PACKAGE
+    assert [c[0] for c in calls] == ["pm", "pidof", "monkey", "monkey"]
+    cfg = DeviceConfig(package=INTL_PLAY_PACKAGE)
+    fake_adb(monkeypatch, installed=(INTL_PACKAGE,))
+    assert adb.start_app(cfg) and cfg.package == INTL_PACKAGE
+
+
+def test_restart_app_tries_the_other_intl_package(monkeypatch):
+    """重启同样兜底（#151）"""
+    cfg = DeviceConfig(package=INTL_PACKAGE)
+    calls = fake_adb(monkeypatch, installed=(INTL_PLAY_PACKAGE,))
+    adb.restart_app(cfg)
+    assert cfg.package == INTL_PLAY_PACKAGE
+    assert [c[0] for c in calls] == ["am", "monkey", "monkey"]
 
 
 def test_start_app_brings_background_game_to_front(monkeypatch):

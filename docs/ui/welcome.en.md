@@ -1,3 +1,10 @@
+# What's New in v0.2.8.3
+
+- Fixed the game failing with "not installed" when the installed international version could not be determined (slow adb, package query timing out) and the configured package was missing (#151). If launching reports the package is missing, the other international package is tried now
+- Fixed invisible guide lines that are judged only at their head being held until their end; several overlapping ones took up every touch contact and real notes right after them were dropped (#152, e.g. 7 gestures dropped around 0:59 in 100119 EXPERT). Such guide lines now release right after the head judgement
+
+Full release notes: https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.2.8.3
+
 # What's New in v0.2.8.2
 
 - Fixed the daily bonus popup shown to accounts with a Premium pass (a list of items already received, with only an OK button) not being recognized, which left the tool stuck until it restarted the game (#148). It is now handled like the other reward popups: OK is tapped. Based on the screenshot in the report; not yet verified on a real device
