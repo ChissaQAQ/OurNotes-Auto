@@ -227,6 +227,55 @@ def test_trace_and_slide_heads_press_early_on_conflict():
     assert _gesture([PointNote(2, 1000, NoteKind.TAP, Span(8, 16))], "slide", slides=[guide], trace_lead_ms=25).start == 975
 
 
+def test_guide_line_with_only_a_head_judgement_releases_after_it():
+    """只有起点有判定的引导线（GuideBeginTrace 等）：按到起点判定完就松手，不再一路按住到终点占着触点（#152）"""
+    guide = Slide(
+        1,
+        [PathNode(1000, Span(8, 16)), PathNode(3400, Span(8, 16))],
+        head=SlideHead.TRACE,
+        tail=SlideTail.NONE,
+        guide=True,
+    )
+    g = _gesture([], "slide#1", slides=[guide])
+    assert (g.start, g.end) == (975, 1050)  # 提前 25ms 按下，判定后按住 trace_hold_ms 就松手
+    # 起点是点击的引导线按一下就走
+    guide = Slide(
+        2, [PathNode(1000, Span(8, 16)), PathNode(3400, Span(8, 16))], head=SlideHead.TAP, tail=SlideTail.NONE, guide=True
+    )
+    g = _gesture([], "slide#2", slides=[guide])
+    assert (g.start, g.end) == (1000, 1035)
+
+
+def test_overlapping_guide_lines_do_not_starve_real_notes():
+    """10 条 2.4 秒的引导线叠在一起时，真正的追踪音符不能因为触点被占满而丢掉（#152，100119 EXPERT 59 秒处）"""
+    guides = [
+        Slide(
+            10 + i,
+            [PathNode(1000 + i * 100, Span(0, 24)), PathNode(3400 + i * 100, Span(0, 24))],
+            head=SlideHead.TRACE,
+            tail=SlideTail.NONE,
+            guide=True,
+        )
+        for i in range(10)
+    ]
+    notes = [PointNote(i, 2000 + i * 100, NoteKind.TRACE, Span(4, 8)) for i in range(1, 6)]
+    plan = make_planner().plan(Chart(1, "expert", notes=notes, slides=guides))
+    assert not plan.dropped
+
+
+def test_bundled_100119_expert_drops_nothing():
+    """#152：100119 EXPERT 59 秒处 14 条引导线叠在一起，10 个触点不能丢任何手势（报告者的日志逐条对得上）"""
+    import gzip
+    import json
+    from pathlib import Path
+
+    from ournotes_auto.charts.parser import parse_live_score
+
+    path = Path(__file__).resolve().parent.parent / "ournotes_auto" / "charts" / "bundle" / "100119_expert.json.gz"
+    plan = make_planner().plan(parse_live_score(json.loads(gzip.decompress(path.read_bytes()))))
+    assert not plan.dropped
+
+
 def test_flicks_lead_by_default():
     # #114：游戏在划出一段距离后才判滑动，在原时刻按下划出要晚二十几毫秒：默认提前 24ms 按下划出
     flick = PointNote(1, 1000, NoteKind.FLICK, Span(8, 16))

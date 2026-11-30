@@ -124,6 +124,28 @@ def _launch(run, serial: str, package: str) -> None:
         raise SetupError(f"模拟器（{serial}）里没装 {package}，启动不了：确认游戏装在这个模拟器里、选的服和装的一致") from e
 
 
+def _launch_any(run, serial: str, cfg: DeviceConfig) -> None:
+    """按配置的包名启动游戏；只报了没装、而国际服的另一个包名能启动时改用它，并更新配置。
+
+    ``resolve_package`` 问不出模拟器里装的是哪个版本时（adb 慢、``pm list packages`` 超时，见 #151）
+    会照配置的包名启动，撞在没装的那个上整轮都开不了；这里按启动结果再兜一次底。"""
+    from ..context import SetupError  # context 导入了本模块，不能放文件头
+
+    if cfg.package not in INTL_PACKAGES:
+        _launch(run, serial, cfg.package)
+        return
+    other = next(p for p in INTL_PACKAGES if p != cfg.package)
+    try:
+        _launch(run, serial, cfg.package)
+    except SetupError as error:  # 没装：试国际服的另一个版本
+        try:
+            _launch(run, serial, other)
+        except SetupError:
+            raise error from None  # 两个都没装：报配置的那个
+        logger.info("模拟器里没装 %s，改用国际服的另一个版本 %s", cfg.package, other)
+        cfg.package = other
+
+
 def _running(run, serial: str, package: str) -> bool:
     return bool(run("-s", serial, "shell", "pidof", package, check=False).stdout.strip())
 
@@ -172,7 +194,7 @@ def start_app(cfg: DeviceConfig, timeout_s: float = 30.0) -> bool:
         logger.info("游戏在后台，经 adb（%s）切回前台", serial)
     else:
         logger.info("经 adb（%s）启动 %s", serial, cfg.package)
-    _launch(run, serial, cfg.package)
+    _launch_any(run, serial, cfg)
     return True
 
 
@@ -228,4 +250,4 @@ def restart_app(cfg: DeviceConfig, timeout_s: float = 30.0) -> None:
     serial, run = _runner(cfg, timeout_s)
     logger.warning("经 adb（%s）重启 %s", serial, cfg.package)
     run("-s", serial, "shell", "am", "force-stop", cfg.package)
-    _launch(run, serial, cfg.package)
+    _launch_any(run, serial, cfg)
