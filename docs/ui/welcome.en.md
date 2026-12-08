@@ -1,3 +1,9 @@
+# What's New in v0.2.8.4
+
+- Fixed the daily activity story task skipping Challenge LIVE events when the Activity Story button appeared lower on the page. The earlier layout is still supported
+
+Full release notes: https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.2.8.4
+
 # What's New in v0.2.8.3
 
 - Fixed the game failing with "not installed" when the installed international version could not be determined (slow adb, package query timing out) and the configured package was missing (#151). If launching reports the package is missing, the other international package is tried now
