@@ -302,8 +302,8 @@ def _compact(text: str) -> str:
 
 
 # 「演出打卡奖励」（每周第 5 天第一局后，#132 / #139）：「请从以下奖励中选择1个。」，一行一样奖励，右边是单选按钮，下面只有 OK。
-# 游戏默认选中星钻；列表能往下滚，靠后的（各乐队的棱晶）要滚动才看得全，这里只认一打开就看得全的四样。
-# game.checkin_reward 的取值 → 这一行在画面上的名字；default 不在这里（不改，游戏里选中哪个拿哪个）
+# 列表能往下滚，靠后的（各乐队的棱晶）要滚动才看得全，这里只认一打开就看得全的四样。
+# game.checkin_reward 的取值 → 这一行在画面上的名字；default 保留预选项，没预选时选星钻。
 CHECKIN_REWARDS = {"gems": "星钻", "crystal": "奇迹水晶", "sp_ticket": "SP技能强化券", "prism": "希望棱晶"}
 CHECKIN_DEFAULT = "default"
 CHECKIN_REWARD_MODES = (CHECKIN_DEFAULT, *CHECKIN_REWARDS)
@@ -458,6 +458,9 @@ def classify(items: list[OcrItem]) -> Screen:
         return Screen.UNLOCK
     if (it := find(items, "追加", NEW_SONG_ROI)) and "乐曲" in it.text:
         return Screen.NEW_SONG
+    # 未选奖励时 OK 是灰色的，OCR 可能读不到按钮文字。
+    if checkin_reward_dialog(items):
+        return Screen.REWARD
     if find(items, "OK", CLOSE_ROI, exact=True):
         # 标题不带「奖励」的也有（通行证的每日特典「…通行证～Premium～每日特典」，#148）：标题下面那句都是「已领取以下道具。」
         if find(items, "奖励", REWARD_ROI) or find(items, REWARD_CLAIMED_TEXT, REWARD_ROI):

@@ -232,9 +232,10 @@ FROZEN_TAPS = 3
 RECOVER_S = 8.0
 RECOVER_TAPS = 3
 # 读结算页之前最多点掉这么多次弹窗。每周第 5 天的第一局最多：达成奖励列表、「已完成演出打卡！」、
-# 「演出打卡奖励」（选 1 个，点 OK 拿默认选中的）、又一次「已完成演出打卡！」，有的要点两下才关掉（#132）
+# 「演出打卡奖励」（没有预选时先选奖励再点 OK）、又一次「已完成演出打卡！」，有的要点两下才关掉（#132）
 RESULT_POPUP_TAPS = 12
-CHECKIN_TAPS = 3  # 「演出打卡奖励」里点这么多次还没选中想要的那一项，就照旧拿游戏里选中的
+CHECKIN_TAPS = 3  # 单选按钮最大尝试次数
+CHECKIN_OK_TEXT_ROI: Rect = (615, 647, 50, 27)  # 「OK」文字区域，禁用时文字是灰色的
 CHECKIN_FORGET_S = 60.0  # 离上次看到「演出打卡奖励」这么久之后再看到，算新的一次（一周才弹一次）
 RECOVER_BUTTONS = ("关闭", "取消")
 TAP_RECOVER = (640, 600)
@@ -385,7 +386,8 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         self._failed_like_at: float | None = None  # 开始看到像匹配失败、但认不出文字的弹窗的时刻
         self._options_since = 0.0  # 这次开始看到演出前选项设置的时刻（激奏舞台里等它自己过去）
         self._ready_at = -ARENA_OPTIONS_TAP_S  # 激奏舞台上次点准备完毕的时刻（之后弹出的演出前选项设置点「演出」）
-        self._band_templates: dict[str, np.ndarray] | None = None  # 激奏舞台首页的乐队标志（第一次用时加载）
+        self._band_templates: dict[str, tuple[np.ndarray, ...]] | None = None  # 激奏舞台首页的乐队标志
+        self._arena_right_jackets: JacketMatcher | None = None  # 封面左侧被表情遮住时，只比较右侧
         self.recruit_shots: list[Path] = []  # 这次存下的招募结果截图（存了就要更新统计页的「招募记录」）
         self._chore_store = chores if chores is not None else store  # 做成的看广告、招募、领取任务奖励记在这里（没有就不记）
         self.chores: list[Chore] = []  # 这次记下的（有的话结束时更新统计页）
@@ -817,13 +819,17 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         return True
 
     def _pick_checkin_reward(self, items: list[OcrItem]) -> bool:
-        """每周第 5 天第一局后的「演出打卡奖励」（从几样奖励里选 1 个，游戏默认选中星钻，#139）：按 ``game.checkin_reward``
-        点选那一行的单选按钮。点了返回 True（下一帧核对选中了再点 OK）；该点 OK 了返回 False：不改、已经选中，
-        或者选不了（列表里没找到这一行、点了 CHECKIN_TAPS 次还没选中、没有画面可看）。
-        选不了时照旧点 OK 拿游戏里选中的那个，不卡住。"""
+        """按配置选奖励。默认保留预选项，OK 灰掉时才选星钻。
+
+        点了单选按钮返回 True，下一帧重新核对。可以确认时返回 False，由调用方点 OK。
+        """
+        has_frame = isinstance(self._frame, np.ndarray)
+        ok_disabled = has_frame and crop_jacket(self._frame, CHECKIN_OK_TEXT_ROI).min(axis=2).max() <= LIT_THRESHOLD
         want = CHECKIN_REWARDS.get(self.cfg.game.checkin_reward)
-        if want is None:  # default：不改
-            return False
+        if want is None:
+            if not ok_disabled:
+                return False
+            want = CHECKIN_REWARDS["gems"]
         now = time.monotonic()
         if now - self._reward_pick_at > CHECKIN_FORGET_S:
             self._reward_pick_taps, self._reward_pick_said, self._reward_pick_point = 0, False, None
@@ -831,9 +837,9 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         radio = checkin_reward_radio(items, want) or self._reward_pick_point
         if radio is None:
             why = "列表里没找到这一项"
-        elif not isinstance(self._frame, np.ndarray):
+        elif not has_frame:
             why = "看不了画面"
-        elif self._lit(radio):
+        elif not ok_disabled and self._lit(radio):
             if not self._reward_pick_said:
                 self._reward_pick_said = True
                 logger.info("演出打卡奖励：选「%s」（截图 %s）", want, self.save_debug("checkin_reward"))
@@ -845,6 +851,8 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             self._reward_pick_point = radio
             self.tap(radio, f"选 {want}")
             return True
+        if ok_disabled:
+            raise self._fail(f"无法确认演出打卡奖励：没能选「{want}」（{why}），OK 仍为灰色")
         if not self._reward_pick_said:
             self._reward_pick_said = True
             shot = self.save_debug("checkin_reward")

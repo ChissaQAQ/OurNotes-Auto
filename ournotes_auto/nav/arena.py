@@ -30,7 +30,7 @@ import numpy as np
 from ..player.guard import load_template
 from ..result_reader import OcrItem
 from ..runner import ArenaMissed, ArenaNoMatch, ArenaOutcome, NavigationError, SongLabel
-from .jacket import crop_jacket
+from .jacket import JacketMatcher, crop_jacket
 from .screens import (
     ARENA_AP_ROI,
     ARENA_BANDS,
@@ -88,6 +88,11 @@ RANK_UP_TITLE_ROI: Rect = (0, 0, 1280, 360)
 PLAY_SCORE_ROI: Rect = (0, 0, 300, 170)  # 演奏画面左上角的 SCORE
 ARENA_BAND_ROI: Rect = (870, 285, 200, 90)  # 首页的乐队标志（模板 arena_band_<乐队>.png 在里面找）
 ARENA_BAND_MIN = 0.6
+ARENA_BAND_VARIANTS = {"mewtype": ("arena_band_mewtype_ja.png",)}  # 日服的梦限大使用不同队标（#156）
+# 表情可能遮住封面左侧（#157）。只在整图和右侧的第一候选一致时采用右侧的结果。
+ARENA_JACKET_LEFT_CROP = 0.40
+ARENA_JACKET_RIGHT_MIN = 0.95
+ARENA_JACKET_FULL_BACKUP_MIN = 0.75
 ARENA_RETAP_S = 3.0  # 点了 LIVE START 还停在首页这么久就再点（匹配中途会闪一下首页，点过 OK 后多等一会儿）
 ARENA_CONFIRMED_RETAP_S = 8.0
 ARENA_MAX_RETAPS = 3
@@ -149,7 +154,8 @@ class ArenaMixin:
     _arena_missed: int
     _match_failed_at: float
     _ready_at: float
-    _band_templates: dict[str, np.ndarray] | None
+    _band_templates: dict[str, tuple[np.ndarray, ...]] | None
+    _arena_right_jackets: JacketMatcher | None
 
     def _enter_arena(self, items: list[OcrItem]) -> bool:
         """演出首页：点「激奏舞台」。"""
@@ -207,9 +213,14 @@ class ArenaMixin:
         if self._band_templates is None:
             self._band_templates = {}
             for band in ARENA_BANDS:
-                tpl = load_template(Path(f"resource/image/arena_band_{band}.png"))
-                if tpl is not None:
-                    self._band_templates[band] = cv2.cvtColor(tpl, cv2.COLOR_BGR2GRAY)
+                names = (f"arena_band_{band}.png", *ARENA_BAND_VARIANTS.get(band, ()))
+                templates = tuple(
+                    cv2.cvtColor(tpl, cv2.COLOR_BGR2GRAY)
+                    for name in names
+                    if (tpl := load_template(Path("resource/image") / name)) is not None
+                )
+                if templates:
+                    self._band_templates[band] = templates
             if not self._band_templates:
                 logger.warning("没有激奏舞台的乐队模板（resource/image/arena_band_*.png），认不出选的是哪个乐队")
         region = crop_jacket(frame, ARENA_BAND_ROI)
@@ -217,7 +228,10 @@ class ArenaMixin:
         if region.shape[1::-1] != size:
             region = cv2.resize(region, size, interpolation=cv2.INTER_AREA)
         gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
-        scores = {b: float(cv2.matchTemplate(gray, t, cv2.TM_CCOEFF_NORMED).max()) for b, t in self._band_templates.items()}
+        scores = {
+            band: max(float(cv2.matchTemplate(gray, tpl, cv2.TM_CCOEFF_NORMED).max()) for tpl in templates)
+            for band, templates in self._band_templates.items()
+        }
         best = max(scores, key=scores.get, default=None)
         logger.debug("激奏舞台乐队匹配度：%s", {b: round(s, 2) for b, s in scores.items()})
         return best if best is not None and scores[best] >= ARENA_BAND_MIN else None
@@ -350,6 +364,28 @@ class ArenaMixin:
             ArenaNoMatch if screen in ARENA_MATCH_SCREENS and not room else NavigationError,
         )
 
+    def _match_arena_jacket(self, frame: np.ndarray, jackets: JacketMatcher) -> tuple[int, float] | None:
+        crop = crop_jacket(frame, ARENA_JACKET_ROI)
+        hit = jackets.identify(crop)
+        if hit is not None or not jackets.ids:
+            return hit
+
+        def right(image: np.ndarray) -> np.ndarray:
+            return image[:, round(image.shape[1] * ARENA_JACKET_LEFT_CROP) :]
+
+        if self._arena_right_jackets is None:
+            self._arena_right_jackets = JacketMatcher(
+                {mid: right(image) for mid, image in jackets.images.items()},
+                min_score=ARENA_JACKET_RIGHT_MIN,
+                min_margin=jackets.min_margin,
+            )
+        hit = self._arena_right_jackets.identify(right(crop))
+        if hit is not None:
+            mid, score = jackets.rank(crop)[0]
+            if mid == hit[0] and score >= ARENA_JACKET_FULL_BACKUP_MIN:
+                return hit
+        return None
+
     def _arena_song(self, items: list[OcrItem]) -> SongLabel:
         """难度选择页右边的封面、封面下的曲名和设定难度的等级：转盘刚停时可能还在动画中，连续两次认出同一首封面
         （等级也一样）、或者连续两次曲名和等级一致才采用。封面优先（#107：长曲名在框里滚动，每次读到的都不一样；
@@ -362,7 +398,7 @@ class ArenaMixin:
             frame = self._frame
             jacket = None
             if jackets is not None and isinstance(frame, np.ndarray):
-                jacket = jackets.identify(crop_jacket(frame, ARENA_JACKET_ROI))
+                jacket = self._match_arena_jacket(frame, jackets)
             cur = (title, level, jacket)
             if prev is not None and level == prev[1]:
                 same_jacket = jacket is not None and prev[2] is not None and jacket[0] == prev[2][0]
