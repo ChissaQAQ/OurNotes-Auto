@@ -1,3 +1,11 @@
+# What's New in v0.2.8.5
+
+- Fixed recognition of the Mewtype logo in the Japanese version of Arena (#156).
+- Fixed recognition of Symbol II : 🜁 in Arena when an emote covers part of the jacket (#157).
+- Fixed the day-five LIVE Stamp reward dialog stalling when no reward was preselected. The default setting now selects Stars before confirming when needed (#132).
+
+Full release notes: https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.2.8.5
+
 # What's New in v0.2.8.4
 
 - Fixed the daily activity story task skipping Challenge LIVE events when the Activity Story button appeared lower on the page. The earlier layout is still supported

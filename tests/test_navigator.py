@@ -394,6 +394,32 @@ def test_start_arena_song_by_jacket(monkeypatch):
     assert game.reads == 2 and not nav.saved
 
 
+def test_start_arena_song_when_emote_covers_left_side(monkeypatch):
+    """#157：表情遮住封面左侧时，未遮挡的右侧仍能确认整图的第一候选。"""
+    matcher = JacketMatcher({100000 + i: jacket(i) for i in range(10)})
+    occluded = jacket(5).copy()
+    h, w = occluded.shape[:2]
+    occluded[: h // 2, : w // 3] = (30, 170, 240)
+    assert matcher.identify(occluded) is None
+    nav = jacket_arena_nav(monkeypatch, JacketArenaGame(occluded), matcher)
+    song = nav.start_arena()
+    assert song.jacket is not None and song.jacket[0] == 100005
+    assert not nav.saved
+
+
+@pytest.mark.parametrize("suffix", ["", "_ja"])
+def test_arena_recognizes_both_mewtype_logos(suffix):
+    """#156：国际服与日服的队标都应识别为梦限大。"""
+    template = cv2.imread(f"resource/image/arena_band_mewtype{suffix}.png")
+    assert template is not None
+    h, w = template.shape[:2]
+    img = np.full((720, 1280, 3), 30, np.uint8)
+    img[293 : 293 + h, 870 : 870 + w] = template
+    game = FakeGame("arena_top")
+    nav = make_nav(game, game, game, arena=True)
+    assert nav._match_band(img) == "mewtype"
+
+
 @pytest.mark.parametrize(
     "covers, levels, reads",
     [((jacket(3), jacket(5)), (), 3), ((jacket(5),), (24, 2), 4)],
@@ -929,8 +955,8 @@ class RewardGame:
     ROWS = {"星钻": 185, "奇迹水晶": 278, "SP技能强化券": 372, "希望棱晶": 464}
     OK = (640, 658)
 
-    def __init__(self, stuck=False, hidden=(), blank_selected=False):
-        self.selected = "星钻"
+    def __init__(self, stuck=False, hidden=(), blank_selected=False, selected="星钻"):
+        self.selected = selected
         self.open = True
         self.stuck, self.hidden, self.blank_selected = stuck, set(hidden), blank_selected
         self.taps: list[tuple[int, int]] = []
@@ -938,8 +964,11 @@ class RewardGame:
     def grab(self):
         img = np.full((720, 1280, 3), 49, np.uint8)
         if self.open:
-            y = self.ROWS[self.selected]
-            img[y - 8 : y + 9, 911:928] = 255
+            img[653:668, 620:660] = 127
+            if self.selected is not None:
+                y = self.ROWS[self.selected]
+                img[y - 8 : y + 9, 911:928] = 255
+                img[653:668, 620:660] = 255
         return img, 0.0
 
     def read(self, frame, roi=None):
@@ -953,7 +982,7 @@ class RewardGame:
         if not self.open:
             return
         if math.dist((x, y), self.OK) < 40:
-            self.open = False
+            self.open = self.selected is None
         elif not self.stuck and abs(x - 919) < 45:
             self.selected = next((name for name, row in self.ROWS.items() if abs(y - row) < 35), self.selected)
 
@@ -995,11 +1024,30 @@ def test_checkin_reward_is_picked(choice, row, caplog):
 
 def test_checkin_reward_default_only_taps_ok(caplog):
     """默认不改：只点 OK，拿游戏里选中的那个，不记日志、不存截图。"""
-    game = RewardGame()
+    game = RewardGame(selected="希望棱晶")
     with caplog.at_level("INFO", logger="ournotes_auto.nav.navigator"):
         _, saved = pick_reward(game, "default")
-    assert game.selected == "星钻" and len(game.taps) == 1 and math.dist(game.taps[0], RewardGame.OK) < 25
+    assert game.selected == "希望棱晶" and len(game.taps) == 1 and math.dist(game.taps[0], RewardGame.OK) < 25
     assert "演出打卡奖励" not in caplog.text and saved == []
+
+
+@pytest.mark.parametrize(
+    "choice, row, hidden", [("default", "星钻", ("OK",)), ("default", "星钻", ()), ("crystal", "奇迹水晶", ())]
+)
+def test_checkin_reward_ok_disabled_until_a_row_is_selected(choice, row, hidden):
+    """没有预选项时，先选默认的星钻或配置的奖励，再点亮起的 OK。"""
+    game = RewardGame(selected=None, hidden=hidden)
+    pick_reward(game, choice)
+    assert game.selected == row
+    assert game.taps[0] == (919, RewardGame.ROWS[row])
+    assert len(game.taps) == 2 and math.dist(game.taps[1], RewardGame.OK) < 25
+
+
+def test_checkin_reward_does_not_tap_disabled_ok_after_failed_selection():
+    game = RewardGame(selected=None, stuck=True)
+    with pytest.raises(NavigationError, match="无法确认演出打卡奖励"):
+        pick_reward(game, "default")
+    assert game.taps == [(919, RewardGame.ROWS["星钻"])] * navigator.CHECKIN_TAPS
 
 
 def test_checkin_reward_falls_back_when_it_cannot_be_picked(caplog):
