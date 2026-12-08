@@ -46,6 +46,12 @@ def test_event_page_helpers():
     assert not _same_title(None, "交稿") and not _same_title("交稿", "绞尽脑汁")
 
 
+def test_event_story_button_in_challenge_event_layout():
+    button = OcrItem(1088, 460, 102, 28, "活动故事")
+    band = OcrItem(1088, 536, 104, 30, "乐队编队")
+    assert event_story_button([button, band]) == button
+
+
 @pytest.mark.parametrize(
     "lang, cards, pov",
     [
