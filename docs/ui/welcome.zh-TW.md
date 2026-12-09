@@ -4,7 +4,7 @@
 - 修正試煉結算彈窗遮住成績，以及「領取日常」進入活動故事時發生錯誤。
 - 修正「觀看 CM 招募」經過招募券卡池時找不到廣告卡池的問題。
 
-[完整說明](https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.2.8.6)
+完整說明: https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.2.8.6
 
 # v0.2.8.5 更新內容
 

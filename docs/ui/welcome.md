@@ -4,7 +4,7 @@
 - 修复试炼结算弹窗遮挡成绩，以及「领取日常」进入活动故事时报错。
 - 修复「观看 CM 招募」经过招募券卡池时找不到广告卡池的问题。
 
-[完整说明](https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.2.8.6)
+完整说明: https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.2.8.6
 
 # v0.2.8.5 更新内容
 

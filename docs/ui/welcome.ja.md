@@ -4,7 +4,7 @@
 - トライアルの結果ポップアップで成績が読めなくなる問題と、デイリーからイベントストーリーを開く際にエラーになる問題を修正しました。
 - チケット用のガチャを経由すると広告視聴ガチャを見つけられない問題を修正しました。
 
-[詳しい更新内容](https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.2.8.6)
+詳しい更新内容: https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.2.8.6
 
 # v0.2.8.5 の更新内容
 

@@ -4,7 +4,7 @@
 - 트라이얼 결과 팝업이 성적을 가리는 문제와 일일 작업에서 이벤트 스토리를 열 때 오류가 발생하는 문제를 수정했습니다.
 - 티켓 모집 배너를 지나면 광고 시청 모집을 찾지 못하는 문제를 수정했습니다.
 
-[자세한 업데이트 내용](https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.2.8.6)
+자세한 업데이트 내용: https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.2.8.6
 
 # v0.2.8.5 업데이트 내용
 
