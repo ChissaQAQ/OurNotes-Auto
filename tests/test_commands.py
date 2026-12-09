@@ -173,6 +173,16 @@ def test_run_challenge_auto_arg(monkeypatch):
     assert runner.Runner.args[0].game.challenge_auto is False
 
 
+def test_run_trial_arg(monkeypatch):
+    args = build_parser().parse_args(["run", "--trial", "--mode", "rotate", "--lb-cost", "0"])
+    assert args.trial and not args.challenge
+    fake_run(monkeypatch, launched=False, trial=True, song_mode="rotate", lb_cost=0)
+    cfg = runner.Runner.args[0]
+    assert cfg.loop.trial and not cfg.loop.challenge and cfg.game.lb_cost == 0
+    with pytest.raises(commands.SetupError, match="不能同时打开"):
+        fake_run(monkeypatch, launched=False, trial=True, challenge=True)
+
+
 def quit_game(monkeypatch, stop_app):
     """运行 ``quit`` 命令；``stop_app`` 代替 adb.stop_app。返回 (退出码, 用到的包名)。"""
     from ournotes_auto.config import INTL_PACKAGE, INTL_PLAY_PACKAGE

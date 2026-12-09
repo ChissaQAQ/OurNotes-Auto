@@ -90,6 +90,14 @@
             ]
         },
         {
+            "name": "试炼演出",
+            "label": "$task.Trial",
+            "entry": "OurNotes_Trial",
+            "group": ["play"],
+            "description": "$task.Trial.desc",
+            "option": ["ChallengeSongMode", "Difficulty", "ClearLbCost", "MaxPlays"]
+        },
+        {
             "name": "激奏舞台",
             "label": "$task.Arena",
             "entry": "OurNotes_Arena",

@@ -226,6 +226,8 @@ HOME_BUTTON_SCREENS = frozenset(
         Screen.BAND_CONFIRM,
         Screen.CHALLENGE_SONG_SELECT,
         Screen.CHALLENGE_BAND_CONFIRM,
+        Screen.TRIAL_SONG_SELECT,
+        Screen.TRIAL_BAND_CONFIRM,
         Screen.ARENA_TOP,
         Screen.SETTINGS,
     )

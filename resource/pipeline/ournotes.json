@@ -172,6 +172,17 @@
             }
         }
     },
+    "OurNotes_Trial": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "OurNotesRun",
+                "custom_action_param": {
+                    "task": "trial"
+                }
+            }
+        }
+    },
     "OurNotes_Arena": {
         "action": {
             "type": "Custom",

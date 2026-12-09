@@ -133,7 +133,7 @@ LB_BACK_S = 8.0  # 广告关掉后回到了恢复LIVE BOOST、过了这么久还
 RECRUIT_LIST_ROI: Rect = (0, 80, 300, 640)
 CM_BANNER_MIN_H = 35
 CM_BANNER_DX = 45  # 「观看」在横幅左半边，往右这么多是横幅中间
-CM_LIST_DRAG = ((150, 540), (150, 300))  # 列表里没看到时往上拖着找
+CM_LIST_DRAG = ((150, 545), (150, 155))  # 往上拖动列表，保留部分重叠以免漏过横幅
 CM_FIND_TRIES = 5
 # 右下角的按钮：「招募1次」「观看广告免费」，下面「还剩N次」
 AD_RECRUIT_ROI: Rect = (1040, 530, 240, 115)
@@ -1006,10 +1006,11 @@ class AdsMixin:
         if not self._open_page("招募"):
             return
         for _ in range(AD_JOBS_MAX["recruit"]):
-            button, gems = self._cm_page()
-            if button is None:
+            page = self._cm_page()
+            if page is None:
                 logger.info("%s：招募页上没有找到「观看CM招募」，跳过", name)
                 return
+            button, gems = page
             left = ads_left(self._items, AD_RECRUIT_ROI)
             x, y = center(button)
             y += AD_RECRUIT_TAP_DY
@@ -1042,44 +1043,33 @@ class AdsMixin:
             self.tap(center(cancel), "取消")
             self._sleep(1.0)
 
-    def _cm_page(self) -> tuple[OcrItem | None, tuple[int, int | None]]:
-        """在招募页选中左侧的「观看CM招募」（没看到时往上拖列表找），返回「观看广告免费」按钮（找不到为 None）和（星钻, 付费星钻）。"""
-        self._cm_banner_first()
-        _, gems = self._recruit_page()
-        for attempt in range(CM_FIND_TRIES):
-            button = ad_recruit_button(self._items)
-            if button is not None:
-                return button, gems
-            banner = cm_banner(self._items)
-            if banner is not None:
-                self.tap(banner, "观看CM招募")
-            elif attempt < CM_FIND_TRIES - 1:
-                self._drag(*CM_LIST_DRAG)
-            self._sleep(1.0)
-            _, gems = self._recruit_page()
-        return ad_recruit_button(self._items), gems
-
-    def _cm_banner_first(self, timeout_s: float = 15.0) -> None:
-        """招募页打开时选中的横幅右上角不一定是星钻数（用招募券的横幅是券数，比如每天登录送券的「SR以上必得券招募」），
-        :meth:`_recruit_page` 认不出招募页。这时先点左侧的「观看CM招募」（没看到时往上拖列表找）；看得到星钻数时什么都不做。"""
-        start = time.monotonic()
-        drags = 0
-        while time.monotonic() - start < timeout_s:
+    def _cm_page(self, timeout_s: float = 20.0) -> tuple[OcrItem, tuple[int, int | None]] | None:
+        """先找到并选中「观看CM招募」，再稳定读取星钻余额。搜索途中允许经过只显示券数的招募池。"""
+        deadline = time.monotonic() + timeout_s
+        searches = 0
+        while time.monotonic() < deadline:
             _, items = self.look()
             if page_title(items) == "招募" and not has_confirm(items):
-                if gem_balance(items) is not None or ad_recruit_button(items) is not None:
-                    return
-                banner = cm_banner(items)
-                if banner is not None:
-                    logger.info("招募页选中的横幅上没有星钻数（可能是用招募券的），先选中「观看CM招募」")
-                    self.tap(banner, "观看CM招募")
-                    self._sleep(1.0)
-                    return
-                if drags >= CM_FIND_TRIES - 1:
-                    return
-                self._drag(*CM_LIST_DRAG)
-                drags += 1
+                if ad_recruit_button(items) is not None:
+                    _, gems = self._recruit_page()
+                    if button := ad_recruit_button(self._items):
+                        return button, gems
+                else:
+                    if searches >= CM_FIND_TRIES:
+                        return None
+                    searches += 1
+                    if banner := cm_banner(items):
+                        if gem_balance(items) is None:
+                            logger.info("招募页选中的横幅上没有星钻数（可能是用招募券的），先选中「观看CM招募」")
+                        self.tap(banner, "观看CM招募")
+                    elif searches < CM_FIND_TRIES:
+                        self._drag(*CM_LIST_DRAG)
+                    else:
+                        return None
             self._sleep(1.0)
+        if not searches:
+            raise self._fail("没能停在招募页")
+        return None
 
     def _confirm_cm_recruit(self, name: str, timeout_s: float = 12.0) -> OcrItem | None:
         """点了「观看广告免费」后的「确认招募」：连续几帧都写着看广告、不会消耗星钻时返回 OK；写的不是这些就点取消、报错。

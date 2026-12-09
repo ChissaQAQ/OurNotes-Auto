@@ -176,22 +176,24 @@ def check_run_config(cfg: Config) -> None:
             raise SetupError(f"AP 补完每首最多尝试次数应至少为 1：{cfg.loop.ap_max_attempts}")
     if cfg.loop.song_mode == "list" and not cfg.loop.song_list.strip():
         raise SetupError("选曲方式为歌单时要填写歌单（--songs 或 loop.song_list）")
+    if sum((cfg.loop.arena, cfg.loop.challenge, cfg.loop.trial)) > 1:
+        raise SetupError("激奏舞台、挑战演出、试炼演出不能同时打开（--arena / --challenge / --trial）")
     if cfg.loop.arena:
-        if cfg.loop.challenge:
-            raise SetupError("激奏舞台和挑战演出不能同时打开（--arena / --challenge 或 loop.arena / loop.challenge）")
         if cfg.loop.arena_band not in ARENA_BAND_MODES:
             raise SetupError(f"激奏舞台的乐队应为 {'/'.join(ARENA_BAND_MODES)}：{cfg.loop.arena_band}")
         if cfg.loop.arena_games_per_band < 1:
             raise SetupError(f"激奏舞台每个乐队打的局数应至少为 1：{cfg.loop.arena_games_per_band}")
-    if cfg.loop.challenge:
+    if cfg.loop.challenge or cfg.loop.trial:
+        live_name = "试炼演出" if cfg.loop.trial else "挑战演出"
         if cfg.loop.song_mode not in CHALLENGE_SONG_MODES:
-            raise SetupError(f"挑战演出的选曲方式只能是 {'/'.join(CHALLENGE_SONG_MODES)}：{cfg.loop.song_mode}")
+            raise SetupError(f"{live_name}的选曲方式只能是 {'/'.join(CHALLENGE_SONG_MODES)}：{cfg.loop.song_mode}")
+    elif cfg.loop.song_mode == "rotate":
+        raise SetupError("rotate 选曲方式只用于挑战演出或试炼演出（--challenge / --trial）")
+    if cfg.loop.challenge:
         if cfg.loop.until_lb_empty or cfg.loop.wait_lb:
             raise SetupError("挑战演出不消耗 LB，不能和打到 LB 用完、挂机一起用（挑战演出会打到 CP 不够一局为止）")
         if cfg.game.lb_refill:
             raise SetupError("挑战演出不消耗 LB，不能用道具补充 LB")
-    elif cfg.loop.song_mode == "rotate":
-        raise SetupError("rotate（轮流打挑战演出的歌）只用于挑战演出（--challenge 或 loop.challenge）")
     if cfg.game.challenge_cost is not None and cfg.game.challenge_cost not in CHALLENGE_COSTS:
         raise SetupError(
             f"挑战演出每局消耗的挑战pt应为 {'/'.join(map(str, CHALLENGE_COSTS))}：{cfg.game.challenge_cost}"
@@ -332,6 +334,8 @@ def cmd_run(cfg: Config, args) -> int:
         cfg.loop.ap_max_attempts = args.ap_attempts
     if args.challenge:
         cfg.loop.challenge = True
+    if args.trial:
+        cfg.loop.trial = True
     if args.challenge_cost is not None:
         cfg.game.challenge_cost = args.challenge_cost
     if args.challenge_auto:
@@ -672,13 +676,13 @@ def register(sub) -> None:
     sp.add_argument("--category", choices=("原创", "翻唱", "全部"), help="先切换到这个分类")
     sp.set_defaults(func=cmd_select)
 
-    sp = sub.add_parser("run", help="全自动连续演奏（自由演出，--challenge 时为挑战演出，--arena 时为激奏舞台）")
+    sp = sub.add_parser("run", help="全自动连续演奏（自由演出、挑战演出、试炼演出、激奏舞台）")
     sp.add_argument("-d", "--difficulty", choices=("easy", "normal", "hard", "expert"), help="覆盖 game.difficulty")
     sp.add_argument(
         "--mode",
         choices=SONG_MODES,
         help="覆盖 loop.song_mode（ap：全曲 AP 补完；ap_first：当前难度（或 loop.ap_first_difficulties）"
-        "优先打没 AP 的歌，没有了再随机（挑战演出时轮流打）；list：按歌单打；rotate：挑战演出的几首歌轮流打）",
+        "优先打没 AP 的歌，没有了再随机（挑战、试炼演出时轮流打）；list：按歌单打；rotate：轮流打活动曲目）",
     )
     sp.add_argument("--songs", metavar="LIST", help="覆盖 loop.song_list（歌单：曲目 ID 或曲名，逗号分隔，可加 @难度）")
     sp.add_argument("-n", "--max-plays", type=int, help="覆盖 loop.max_plays（0 为不限）")
@@ -737,6 +741,11 @@ def register(sub) -> None:
         "--challenge-auto",
         action="store_true",
         help="挑战演出每局按持有的挑战pt 自动选消耗（够用的最大一档，先 1600，不够了依次 800、400、200；不看 --challenge-cost）",
+    )
+    sp.add_argument(
+        "--trial",
+        action="store_true",
+        help="从「试炼乐曲」进入试炼演出，默认每局消耗 3 LB，LB 不足时结束；可用 --lb-cost 设置消耗",
     )
     sp.add_argument(
         "--arena",

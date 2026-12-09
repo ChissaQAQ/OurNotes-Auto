@@ -874,6 +874,29 @@ def test_event_result_pages():
     assert [s for s, _ in game.taps] == ["result_exp_next", "event_story_unlock", "event_pt_reward", "result_event"]
 
 
+def test_leave_result_closes_trial_targets(monkeypatch):
+    """羁绊结算后盖着「试炼目标」，关掉才看得见「再次演出」。"""
+    items = [OcrItem(590, 23, 99, 28, "试炼目标"), OcrItem(578, 649, 123, 37, "点击关闭")]
+
+    class TrialGame(FakeGame):
+        def read(self, frame, roi=None):
+            if frame == "trial_targets":
+                return items
+            return super().read(frame, roi)
+
+    monkeypatch.setitem(TRANSITIONS, "result_exp_next", [((1118, 659), "trial_targets")])
+    monkeypatch.setitem(TRANSITIONS, "trial_targets", [((640, 668), "result_exp")])
+    game = TrialGame("result_exp_next")
+    nav = make_nav(game, game, game)
+    fake_clock(monkeypatch, nav)
+    assert classify(items[1:]) is Screen.UNKNOWN
+    assert classify(items) is Screen.POPUP
+    nav.leave_result()
+    assert game.state == "song_select"
+    assert [s for s, _ in game.taps] == ["result_exp_next", "trial_targets", "result_exp"]
+    assert tapped(game, (640, 668), radius=2) == ["trial_targets"]
+
+
 def test_unknown_result_page_taps_next():
     """没见过的结算页（认不出，右下角有「下一步」）：离开结算页时照样点「下一步」。"""
 
@@ -911,6 +934,31 @@ def test_popup_over_result():
         assert rc.counts == TOTALS
         assert rc.fast == {j: v[0] for j, v in TIMING.items()}
         assert [s for s, _ in game.taps] == [*popups, "result"]
+
+
+def test_read_result_closes_trial_total_score_popup():
+    """累计分数弹窗可能在首次读取结算时盖住判定数。"""
+
+    class TrialScoreGame(FakeGame):
+        size = (1280, 720)
+
+        def grab(self):
+            if not self.taps and self.state == "result":
+                return "trial_score_popup", 0.0
+            return super().grab()
+
+        def tap(self, x, y):
+            if not self.taps and self.state == "result":
+                assert math.dist((x, y), (639, 626)) < 3
+                self.taps.append(("trial_score_popup", (x, y)))
+            else:
+                super().tap(x, y)
+
+    game = TrialScoreGame("result")
+    assert classify(load_items("trial_score_popup")) is Screen.POPUP
+    assert classify(load_items("trial_song_select")) is Screen.TRIAL_SONG_SELECT
+    assert make_nav(game, game, game).read_result().counts == TOTALS
+    assert [screen for screen, _ in game.taps] == ["trial_score_popup", "result"]
 
 
 def test_checkin_popups_over_result():
@@ -2956,6 +3004,68 @@ def test_challenge_enter_and_set_cost():
     nav.start_live()
     assert len(tapped(game, (920, 665))) == 1 and game.state == "loading"
     assert not tapped(game, SKIP, 30)
+
+
+@pytest.mark.parametrize("cost,start", [(None, "trial_live_top"), (0, "trial_band_confirm")])
+def test_trial_live_uses_lb_and_can_resume_from_band(monkeypatch, cost, start):
+    """试炼入口、选曲和乐队页用实机 OCR；从没有模式标记的乐队页开始时先返回确认。"""
+    monkeypatch.setitem(TRANSITIONS, "trial_live_top", [((870, 637), "trial_song_select")])
+    monkeypatch.setitem(TRANSITIONS, "trial_song_select", [((1163, 670), "trial_band_confirm")])
+    monkeypatch.setitem(TRANSITIONS, "trial_band_confirm", [((56, 38), "trial_song_select"), ((1140, 638), "live_options")])
+    monkeypatch.setitem(TRANSITIONS, "result_exp", [((1104, 660), "trial_song_select")])
+    class TrialGame(FakeGame):
+        def read_text(self, frame, roi):
+            if frame == "trial_band_confirm":
+                return "19"
+            return super().read_text(frame, roi)
+
+    game = TrialGame(start)
+    cfg = Config()
+    cfg.loop.trial = True
+    cfg.game.lb_cost = cost
+    nav = GameNavigator(cfg, game, game, game, settle_s=0)
+    nav.save_debug = lambda *a, **k: None
+    fake_clock(monkeypatch, nav)
+    costs = []
+
+    def set_cost(amount):
+        nav._lb_cost = amount
+        costs.append(amount)
+        return 0
+
+    nav.set_lb_cost = set_cost
+    assert classify(load_items("trial_song_select")) is Screen.TRIAL_SONG_SELECT
+    nav.ensure_band_confirm()
+    assert nav.last_screen is Screen.TRIAL_BAND_CONFIRM
+    assert nav.selected_song().title == "叶有灯"
+    assert nav.ensure_challenge_song_select() == load_items("trial_song_select")
+    rows, selected = nav._challenge_rows(timeout_s=1)
+    assert [title for title, _ in rows] == ["叶有灯", "影色舞", "ホワイトノイズ"]
+    assert selected == 0
+    nav.ensure_band_confirm()
+    if cost is None:
+        with pytest.raises(LbExhausted, match="LB 已用完"):
+            nav.start_live()
+        assert game.state == "trial_band_confirm" and costs == [3]
+    else:
+        nav.start_live()
+        assert game.state == "loading" and costs == [0]
+        game.state = "result_exp"
+        nav.leave_result()
+        assert game.state == "trial_song_select"
+
+
+@pytest.mark.parametrize("trial,top,missing", [(False, "trial_live_top", "挑战演出"), (True, "live_top_challenge", "试炼乐曲")])
+def test_event_live_does_not_enter_other_mode(monkeypatch, trial, top, missing):
+    game = FakeGame(top)
+    cfg = Config()
+    cfg.loop.trial, cfg.loop.challenge = trial, not trial
+    nav = GameNavigator(cfg, game, game, game, settle_s=0)
+    nav.save_debug = lambda *a, **k: None
+    fake_clock(monkeypatch, nav)
+    with pytest.raises(NavigationError, match=f"没有「{missing}」"):
+        nav.ensure_band_confirm()
+    assert game.taps == []
 
 
 def test_challenge_cost_already_set():

@@ -1,3 +1,11 @@
+# What's New in v0.2.8.6
+
+- Added Trial LIVE as a separate task. It uses the Clear LB options and defaults to 3 LB per round.
+- Fixed trial result pop-ups blocking score reading and a crash when opening event stories from daily tasks.
+- Fixed ad recruitment getting stuck on a ticket banner while looking for the watch-ad banner.
+
+[Full release notes](https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.2.8.6)
+
 # What's New in v0.2.8.5
 
 - Fixed recognition of the Mewtype logo in the Japanese version of Arena (#156).
