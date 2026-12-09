@@ -35,7 +35,7 @@ SECRET_KEYS = ("notify_target",)  # 等于密码的选项（推送地址），�
 PROXY_PASSWORD = re.compile(r"(?<=:)[^:@/]*(?=@)")  # 代理地址 user:pass@host:port 里的密码，日志里不记
 IDLE_TASKS = ("idle", "arena_idle")  # 挂机（和 params.IDLE_TASKS 一致）：开着「每天重跑前面的任务」时日期变更后退出（EXIT_RERUN）
 RERUN_KEY = "rerun_daily"  # 「每天重跑前面的任务」开关（attach 里的键）
-RUN_TASKS = ("repeat", "clear_lb", "idle", "ap", "challenge", "arena", "arena_idle")  # 连续演奏的任务（和 params.RUN_TASKS 一致）
+RUN_TASKS = ("repeat", "clear_lb", "idle", "ap", "challenge", "trial", "arena", "arena_idle")  # 连续演奏的任务（和 params.RUN_TASKS 一致）
 FINISH_KEY = "finish_song_on_stop"  # 「停止时打完当前这首」开关（attach 里的键）：只对连续演奏的任务生效
 FINISH_SONG_MAX_S = 600.0  # 打完这首最多等这么久，还没结束就立即停止
 # 不重跑的任务：挂机本身、不打歌的（打开统计窗口会弹出窗口；退出游戏之后还得再启动）
@@ -112,7 +112,7 @@ def _reruns(task: str, attach: Mapping[str, Any]) -> bool:
 
 
 class OurNotesRun(CustomAction):
-    """``custom_action_param`` 为 ``{"task": "start" | "switch_account" | "repeat" | "clear_lb" | "idle" | "ap" | "challenge" | "arena" | "arena_idle" | "quit" | "records" | "notify_test"}``，
+    """``custom_action_param`` 为 ``{"task": "start" | "switch_account" | "repeat" | "clear_lb" | "idle" | "ap" | "challenge" | "trial" | "arena" | "arena_idle" | "quit" | "records" | "notify_test"}``，
     选项在 ``OurNotesParam`` 节点的 attach 里。"""
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:

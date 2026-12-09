@@ -181,10 +181,10 @@ class ChallengeApFirst(_Source):
                     self.skip.add(key)
                 if key not in self.skip:
                     self._key = key
-                    logger.info("挑战演出：%s %s 还没 AP", title, diff.upper())
+                    logger.info("活动曲目 %s %s 还没 AP", title, diff.upper())
                     return True
                 nav.next_challenge_song()
-            logger.info("挑战演出的歌 %s 都 AP 了（或已放弃）", diff.upper())
+            logger.info("活动曲目 %s 都 AP 了（或已放弃）", diff.upper())
             self._index += 1
         self._key = None
         if not self._rotate:
@@ -574,19 +574,21 @@ def parse_difficulties(text: str) -> list[str]:
 def make_source(cfg: Config, catalog: Catalog | None = None, store: RecordStore | None = None) -> SongSource:
     """``catalog`` 歌单模式（解析曲名）需要；有 ``catalog`` 和 ``store`` 时 AP 补完 / ap_first 记下各难度的检查结果。"""
     mode, difficulty = cfg.loop.song_mode, cfg.game.difficulty
+    event_live = cfg.loop.challenge or cfg.loop.trial
     cache = None
     if catalog is not None and store is not None:
         cache = ApDoneCache(store, cfg.device.package, catalog, cfg.loop.ap_done_hours)
+    if sum((cfg.loop.arena, cfg.loop.challenge, cfg.loop.trial)) > 1:
+        raise ValueError("激奏舞台、挑战演出、试炼演出不能同时打开")
     if cfg.loop.arena:
-        if cfg.loop.challenge:
-            raise ValueError("激奏舞台（loop.arena）和挑战演出（loop.challenge）不能同时打开")
         if cfg.loop.arena_band not in ARENA_BAND_MODES:
             raise ValueError(f"未知的激奏舞台乐队：{cfg.loop.arena_band}（可选 {'/'.join(ARENA_BAND_MODES)}）")
         return ArenaBands(cfg.loop.arena_band, cfg.loop.arena_games_per_band, difficulty)
-    if cfg.loop.challenge and mode not in CHALLENGE_SONG_MODES:
-        raise ValueError(f"挑战演出只能用 {'/'.join(CHALLENGE_SONG_MODES)} 选曲模式，而不是 {mode}")
-    if mode == "rotate" and not cfg.loop.challenge:
-        raise ValueError("rotate 选曲模式只用于挑战演出（loop.challenge）")
+    if event_live and mode not in CHALLENGE_SONG_MODES:
+        live_name = "试炼演出" if cfg.loop.trial else "挑战演出"
+        raise ValueError(f"{live_name}只能用 {'/'.join(CHALLENGE_SONG_MODES)} 选曲模式，而不是 {mode}")
+    if mode == "rotate" and not event_live:
+        raise ValueError("rotate 选曲模式只用于挑战演出或试炼演出")
     if mode == "ap":
         return ApComplete(parse_difficulties(cfg.loop.ap_difficulties), cfg.loop.ap_max_attempts, cache=cache)
     if difficulty not in DIFFICULTIES:
@@ -597,7 +599,7 @@ def make_source(cfg: Config, catalog: Catalog | None = None, store: RecordStore 
         return RandomSong(difficulty)
     if mode == "rotate":
         return ChallengeRotate(difficulty)
-    if mode == "ap_first" and cfg.loop.challenge:
+    if mode == "ap_first" and event_live:
         diffs = parse_difficulties(cfg.loop.ap_first_difficulties) or [difficulty]
         return ChallengeApFirst(diffs, cfg.loop.ap_max_attempts, fallback=difficulty)
     if mode == "ap_first":

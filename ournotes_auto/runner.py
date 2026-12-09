@@ -138,7 +138,7 @@ class ArenaOutcome(NamedTuple):
 
 class Navigator(Protocol):
     def ensure_band_confirm(self, difficulty: str | None = None) -> None:
-        """从任意画面进入自由演出（``loop.challenge`` 时为挑战演出）的乐队确认页（LIVE START 所在页）；
+        """从任意画面进入所选演出模式的乐队确认页（LIVE START 所在页）；
         经过乐曲选择页时选 ``difficulty``。"""
         ...
 
@@ -369,7 +369,7 @@ class Runner:
             raise ValueError("打到 LB 用完需要设置 game.lb_cost 为 1~5 或 game.lb_auto")
         if lc.wait_lb and game.lb_cost is None and not game.lb_auto:
             raise ValueError("挂机需要设置 game.lb_cost 为 0~5 或 game.lb_auto")
-        if lc.use_skip and not lc.challenge and game.lb_cost is None and not game.lb_auto:
+        if lc.use_skip and not (lc.challenge or lc.trial) and game.lb_cost is None and not game.lb_auto:
             logger.warning("没有设置每局 LB 消耗（不改游戏里的设置），不使用跳过")
         if str(lc.daily_claim_time).strip():
             parse_daily_time(lc.daily_claim_time)  # 时间格式不对时现在就报错
@@ -413,7 +413,7 @@ class Runner:
         if self.cfg.loop.arena:
             return self._play_arena()
         lb_short = self._lb_short()
-        if self.cfg.loop.use_skip and not self.cfg.loop.challenge:
+        if self.cfg.loop.use_skip and not (self.cfg.loop.challenge or self.cfg.loop.trial):
             # 先用跳过次数消耗 LB，用完了再演奏（跳过的是当前选中的歌）
             while not self.stop.is_set() and self.nav.skip_live(lb_short):
                 self.stats.skips += 1

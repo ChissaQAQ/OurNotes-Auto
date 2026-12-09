@@ -28,6 +28,7 @@
 
 挑战演出（``loop.challenge``，部分活动期间开放）从演出首页的「挑战演出」进，乐曲选择、乐队确认页换成挑战演出的，
 消耗 CP 而不是 LB（见 :mod:`.challenge`）；之后的演奏、结算和自由演出一样。
+试炼演出（``loop.trial``）从「试炼乐曲」进入活动选曲页，乐队确认页消耗 LB。
 
 激奏舞台（``loop.arena``）从演出首页的「激奏舞台」进，激奏舞台首页代替乐队确认页（选乐队、设 LB 消耗、LIVE START），
 匹配后转盘定歌、打设定的难度（见 :mod:`.arena`）；结算页和自由演出一样，「再次演出」回到激奏舞台首页。
@@ -119,6 +120,7 @@ from .screens import (
     skip_button,
     skip_left,
     title_startable,
+    trial_popup_close,
 )
 from .account import BTN_MENU_CLOSE, AccountMixin
 from .ads import AdsMixin
@@ -130,7 +132,7 @@ from .arena import (
     ARENA_SCREENS,
     ArenaMixin,
 )
-from .challenge import BTN_CP_CANCEL, CHALLENGE_SCREENS, CP_CANCEL_ROI, ChallengeMixin
+from .challenge import BTN_CP_CANCEL, CP_CANCEL_ROI, EVENT_LIVE_SCREENS, ChallengeMixin
 from .daily import DailyMixin
 from .song_select import (
     BTN_BAND_BACK,
@@ -262,10 +264,10 @@ BTN_SKIP_RESULT_OK = (1126, 659)
 RESULT_POPUPS = (Screen.ACHIEVEMENT, Screen.POPUP, Screen.GRADE_UP, Screen.REWARD, Screen.OK_POPUP)
 # 已经进入游戏、可以开始任务的画面（启动游戏时等到这些之一）
 IN_GAME_SCREENS = frozenset(
-    (Screen.HOME, Screen.LIVE_TOP, Screen.SONG_SELECT, Screen.BAND_CONFIRM, *CHALLENGE_SCREENS, Screen.ARENA_TOP)
+    (Screen.HOME, Screen.LIVE_TOP, Screen.SONG_SELECT, Screen.BAND_CONFIRM, *EVENT_LIVE_SCREENS, Screen.ARENA_TOP)
 )
 # 乐曲选择、乐队确认页（自由演出和挑战演出的）
-SONG_SCREENS = (Screen.SONG_SELECT, Screen.BAND_CONFIRM, *CHALLENGE_SCREENS)
+SONG_SCREENS = (Screen.SONG_SELECT, Screen.BAND_CONFIRM, *EVENT_LIVE_SCREENS)
 # 随机选曲后选中的还是没解锁的歌时最多点几次
 RANDOM_LOCKED_TRIES = 5
 # 要重试时还在开场（曲名卡片还没消失，看不到暂停按钮；首音符同步被开场的灯光骗了）：最多等演奏画面出来这么久
@@ -364,21 +366,21 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         self._lb_all_jam = False  # 本次运行点了也勾不上过（弹窗上写着还剩次数也不再试）
         self._lb_top: int | None = None  # 消耗设置里最大能选几个（看过之后）
         self._lb_capped = False  # 已经提示过 game.lb_cost 超过了能选的最大值
-        # 挑战演出：要去的乐曲选择、乐队确认页换成挑战演出的，另一种（自由演出的）就退回演出首页。
-        # 激奏舞台：要去的是激奏舞台首页（选乐队、设 LB 消耗、LIVE START 都在这页），走到自由演出、挑战演出的页面就退回
         self.challenge = config.loop.challenge
+        self.trial = config.loop.trial
         self.arena = config.loop.arena
+        self._in_trial = False  # 试炼的乐队确认没有模式标志，从选曲页记住它
         if self.arena:
             self.song_screen = self.band_screen = Screen.ARENA_TOP
-            self._foreign_screens = frozenset((Screen.SONG_SELECT, Screen.BAND_CONFIRM, *CHALLENGE_SCREENS))
+        elif self.trial:
+            self.song_screen, self.band_screen = Screen.TRIAL_SONG_SELECT, Screen.TRIAL_BAND_CONFIRM
+        elif self.challenge:
+            self.song_screen, self.band_screen = Screen.CHALLENGE_SONG_SELECT, Screen.CHALLENGE_BAND_CONFIRM
         else:
-            self.song_screen = Screen.CHALLENGE_SONG_SELECT if self.challenge else Screen.SONG_SELECT
-            self.band_screen = Screen.CHALLENGE_BAND_CONFIRM if self.challenge else Screen.BAND_CONFIRM
-            self._foreign_screens = (
-                frozenset((Screen.SONG_SELECT, Screen.BAND_CONFIRM)) if self.challenge else CHALLENGE_SCREENS
-            ) | {Screen.ARENA_TOP}
+            self.song_screen, self.band_screen = Screen.SONG_SELECT, Screen.BAND_CONFIRM
+        self._foreign_screens = frozenset((*SONG_SCREENS, Screen.ARENA_TOP)) - {self.song_screen, self.band_screen}
         # 设置 LB 消耗、看持有数的页面（顶栏有 LB、下面有「消耗LB」）
-        self._lb_screen = Screen.ARENA_TOP if self.arena else Screen.BAND_CONFIRM
+        self._lb_screen = self.band_screen if self.arena or self.trial else Screen.BAND_CONFIRM
         self._arena_lb: int | None = None  # 激奏舞台这一局开始时的 LB 消耗设置
         self._rank_up_taps = 0  # 激奏舞台段位提升画面点了几次（轮流点两处）
         self._arena_missed = 0  # 激奏舞台连续几局对局开始了却没认出难度选择页
@@ -463,6 +465,17 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         self._frame = frame
         items = self._items = self.ocr.read(frame)
         screen = classify(items)
+        if screen is Screen.TRIAL_SONG_SELECT:
+            self._in_trial = True
+        elif self._in_trial and screen is Screen.CHALLENGE_SONG_SELECT:
+            # 试炼标记偶尔漏读时，试炼选曲页会被识别为挑战选曲页。
+            screen = Screen.TRIAL_SONG_SELECT
+        elif screen in RELOGIN_SCREENS or screen in (
+            Screen.HOME, Screen.LIVE_TOP, Screen.SONG_SELECT, Screen.CHALLENGE_BAND_CONFIRM
+        ):
+            self._in_trial = False
+        elif screen is Screen.BAND_CONFIRM and self._in_trial:
+            screen = Screen.TRIAL_BAND_CONFIRM
         # 故事播放画面也是名牌加台词，可能认成主界面角色对话：先按右上角的菜单按钮认
         if screen in (Screen.UNKNOWN, Screen.HOME_TALK) and isinstance(frame, np.ndarray) and self._player_menu_button():
             screen = Screen.STORY_PLAYER
@@ -482,7 +495,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         if screen != self.last_screen:
             logger.debug("画面：%s%s", screen, "（认不出文字，按位置猜的）" if guessed else "")
         self.prev_screen, self.last_screen = self.last_screen, screen
-        if screen in CHALLENGE_SCREENS:
+        if screen in EVENT_LIVE_SCREENS:
             self._challenge_taps = 0
         if screen is Screen.MAINTENANCE and not blocking_ok:
             period = maintenance_period(items)
@@ -622,7 +635,8 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                     )
                     break
             # 演出选项、重试、多人准备等有同步时限的步骤不增加等待。
-            if self.last_screen in (Screen.HOME, Screen.LIVE_TOP, Screen.SONG_SELECT, Screen.CHALLENGE_SONG_SELECT, Screen.BAND_CONFIRM):
+            if self.last_screen in (Screen.HOME, Screen.LIVE_TOP, Screen.SONG_SELECT, Screen.CHALLENGE_SONG_SELECT,
+                                    Screen.TRIAL_SONG_SELECT, Screen.BAND_CONFIRM, Screen.TRIAL_BAND_CONFIRM):
                 self._sleep(self.humanizer.menu_delay())
         w, h = self.source.size
         x, y = round(point[0] * w / DESIGN_W), round(point[1] * h / DESIGN_H)
@@ -675,7 +689,9 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         if screen is Screen.LIVE_END:
             self.tap(TAP_LIVE_END, "LIVE CLEAR")
         elif screen in (Screen.ACHIEVEMENT, Screen.POPUP):
-            if find(items, "前往帮助"):  # 说明有好几页时「关闭」到最后一页才亮
+            if close := trial_popup_close(items):
+                self.tap(center(close), "关闭试炼弹窗")
+            elif find(items, "前往帮助"):  # 说明有好几页时「关闭」到最后一页才亮
                 self._help_step(items)
             else:
                 self.tap(self._button(items, "关闭", BTN_CLOSE), "关闭")
@@ -732,7 +748,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         elif screen is Screen.HOME:
             self.tap(BTN_HOME_LIVE, "演出")
         elif screen is Screen.LIVE_TOP:
-            if self.challenge:
+            if self.challenge or self.trial:
                 return self._enter_challenge(items)
             if self.arena:
                 return self._enter_arena(items)
@@ -1007,7 +1023,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         prev = None
         for _ in range(6):
             screen, items = self.look()
-            if screen not in (Screen.BAND_CONFIRM, Screen.CHALLENGE_BAND_CONFIRM):
+            if screen not in (Screen.BAND_CONFIRM, Screen.CHALLENGE_BAND_CONFIRM, Screen.TRIAL_BAND_CONFIRM):
                 raise self._fail("不在乐队确认页，无法读取曲名")
             title, diff = band_confirm_song(items)
             label = SongLabel(title, diff, parse_level(self.ocr.read_text(self._frame, LEVEL_ROI)))
@@ -1045,6 +1061,8 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
 
     def _lb_want(self) -> int | None:
         want = self.cfg.game.lb_cost
+        if want is None and self.trial:
+            return 3
         if want and self._lb_empty_at is not None and time.monotonic() - self._lb_empty_at < LB_EMPTY_RETRY_S:
             return 0
         return want
@@ -1155,7 +1173,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         时消耗 :data:`LB_AUTO_COST` 个；持有 0 个时点「关闭」不跳过，跳过也要用掉次数）。开了 ``game.lb_refill`` 时
         先在消耗设置里补充。弹出恢复LIVE BOOST 时点取消，不跳过。挑战演出的「跳过」不点。
         """
-        if self.challenge:
+        if self.challenge or self.trial:
             return False
         screen, items = self.look()
         left = skip_left(items) if screen is Screen.BAND_CONFIRM else None
@@ -1291,6 +1309,8 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         为 ``auto`` 时不看 ``game.lb_cost``，每局前按持有数选消耗（:meth:`_lb_auto`），弹出恢复窗口同 ``zero``。
         开了 ``game.lb_auto`` 时（``auto`` 除外）每局前按持有数自动选消耗（:meth:`_lb_auto_pick`）。
         """
+        if self.trial:
+            lb_short = "zero" if self.cfg.game.lb_cost == 0 and not self.cfg.game.lb_auto else "stop"
         want, auto_pick = self._prepare_lb(lb_short)
         self.tap(BTN_LIVE_START, "LIVE START")
         started = time.monotonic()

@@ -42,7 +42,7 @@ from .song_select import BTN_BAND_BACK, BTN_DIFFICULTY
 
 logger = logging.getLogger(__name__)
 
-BTN_CHALLENGE_LIVE = (870, 638)  # 演出首页：挑战演出
+TRIAL_LIVE_ENTRY_ROI: Rect = (750, 600, 245, 95)
 BTN_CP_COST = (920, 665)  # 挑战演出乐队确认页：CP 设置（和自由演出的「消耗LB」同一个位置）
 # 挑战pt消耗设置：左取消右 OK，按钮文字分别只在左右半边找
 BTN_CP_CANCEL = (498, 572)
@@ -53,34 +53,41 @@ CP_SHORT_ROI: Rect = (440, 300, 400, 120)  # 持有数不够所选消耗时点 O
 # 演出首页连续这么多次没认出「挑战演出」就认为没在开放（刚切到演出首页时可能还没读到）
 CHALLENGE_MISSING_LOOKS = 3
 CHALLENGE_MAX_TAPS = 3
-CHALLENGE_SCREENS = frozenset((Screen.CHALLENGE_SONG_SELECT, Screen.CHALLENGE_BAND_CONFIRM))
+EVENT_LIVE_SCREENS = frozenset(
+    (Screen.CHALLENGE_SONG_SELECT, Screen.CHALLENGE_BAND_CONFIRM, Screen.TRIAL_SONG_SELECT, Screen.TRIAL_BAND_CONFIRM)
+)
 
 
 class ChallengeMixin:
-    """:class:`~ournotes_auto.nav.navigator.GameNavigator` 的挑战演出操作。
+    """:class:`~ournotes_auto.nav.navigator.GameNavigator` 的活动选曲和挑战 CP 操作。
 
     用到它的 ``look`` ``tap`` ``_sleep`` ``_lit`` ``_fail`` ``_button`` ``_common_step`` 等。
     """
 
     challenge: bool
+    trial: bool
+    song_screen: Screen
+    band_screen: Screen
     _cp_cost: int | None
     _cp_top: int | None
     _challenge_missing: int
     _challenge_taps: int
 
     def _enter_challenge(self, items: list[OcrItem]) -> bool:
-        """演出首页：点「挑战演出」。连续几次都没有这个按钮（不在活动期间）、点了几次都进不去时报错停下。"""
-        it = find(items, "挑战演出", exact=True)
+        """演出首页：只点任务指定的入口。"""
+        entry = "试炼乐曲" if self.trial else "挑战演出"
+        roi = TRIAL_LIVE_ENTRY_ROI if self.trial else None
+        it = find(items, entry, roi, exact=True)
         if it is None:
             self._challenge_missing += 1
             if self._challenge_missing >= CHALLENGE_MISSING_LOOKS:
-                raise self._fail("演出首页没有「挑战演出」（只在部分活动期间开放）")
+                raise self._fail(f"演出首页没有「{entry}」（只在部分活动期间开放）")
             return False
         self._challenge_missing = 0
         if self._challenge_taps >= CHALLENGE_MAX_TAPS:
-            raise self._fail(f"点了 {CHALLENGE_MAX_TAPS} 次「挑战演出」都没有进去")
+            raise self._fail(f"点了 {CHALLENGE_MAX_TAPS} 次「{entry}」都没有进去")
         self._challenge_taps += 1
-        self.tap(center(it), "挑战演出")
+        self.tap(center(it), it.text)
         return True
 
     def _cp_selected(self) -> int | None:
@@ -182,32 +189,33 @@ class ChallengeMixin:
         )
 
     def ensure_challenge_song_select(self, timeout_s: float = 60.0) -> list[OcrItem]:
-        """回到挑战演出的乐曲选择页，返回这一帧的识别结果。"""
+        """回到任务对应的活动乐曲选择页，返回这一帧的识别结果。"""
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             screen, items = self.look()
-            if screen is Screen.CHALLENGE_SONG_SELECT:
+            if screen is self.song_screen:
                 return items
-            if screen is Screen.CHALLENGE_BAND_CONFIRM:
+            if screen is self.band_screen:
                 self.tap(BTN_BAND_BACK, "返回")
             elif not self._common_step(screen, items):
                 self._sleep(0.5)
                 continue
             self._sleep(self.settle_s)
-        raise self._fail("未能回到挑战演出的乐曲选择页")
+        raise self._fail(f"未能回到{self.song_screen}页")
 
     def _challenge_rows(self, timeout_s: float) -> tuple[list[tuple[str, float]], int]:
-        """挑战演出乐曲选择页上的各行和选中的那一行（列表还在滚动时多看几次）。"""
+        """活动选曲页上的各行和选中的那一行（列表还在滚动时多看几次）。"""
         for _ in range(5):
-            rows = challenge_rows(self.ensure_challenge_song_select(timeout_s))
+            rows = challenge_rows(self.ensure_challenge_song_select(timeout_s), trial=self.trial)
             i = challenge_selected(rows)
             if i is not None:
                 return rows, i
             self._sleep(0.5)
-        raise self._fail("挑战演出乐曲选择页没认出选中的是哪首歌")
+        raise self._fail(f"{self.song_screen}页没认出选中的是哪首歌")
 
     def next_challenge_song(self, timeout_s: float = 60.0) -> None:
-        """挑战演出乐曲选择页：选中列表里的下一首（选中的是最后一首时回到第一首），轮流打每首歌。"""
+        """选中列表里的下一首（选中的是最后一首时回到第一首）。"""
+        live_name = "试炼演出" if self.trial else "挑战演出"
         rows, i = self._challenge_rows(timeout_s)
         before = rows[i][0]
         if i + 1 < len(rows):
@@ -220,37 +228,37 @@ class ChallengeMixin:
                 self._tap_row(rows[0])
                 rows, i = self._challenge_rows(timeout_s)
             else:
-                raise self._fail("挑战演出乐曲选择页回不到第一首")
+                raise self._fail(f"{self.song_screen}页回不到第一首")
             if rows[i][0] == before:
-                logger.info("挑战演出只有一首歌：%s", before)
+                logger.info("%s只有一首歌：%s", live_name, before)
                 return
         rows, i = self._challenge_rows(timeout_s)
         if rows[i][0] == before:
-            raise self._fail("挑战演出乐曲选择页没换成下一首")
-        logger.info("挑战演出换歌：%s → %s", before, rows[i][0])
+            raise self._fail(f"{self.song_screen}页没换成下一首")
+        logger.info("%s换歌：%s → %s", live_name, before, rows[i][0])
 
     def challenge_song_ap(self, difficulty: str, timeout_s: float = 60.0) -> tuple[str, bool]:
-        """挑战演出乐曲选择页：选上 ``difficulty``，返回选中的歌（右侧面板上的完整曲名）和它在这个难度是否已经 AP。
+        """选上 ``difficulty``，返回选中的歌（右侧面板上的完整曲名）和它在这个难度是否已经 AP。
 
         看右侧面板的 ALL PERFECT 标记；面板上的曲名和选中的行对得上、连续两次读数一致才采用（刚换歌、换难度时面板可能还没变）。
         """
-        self._challenge_rows(timeout_s)  # 先回到挑战演出乐曲选择页
+        self._challenge_rows(timeout_s)
         self.tap(BTN_DIFFICULTY[difficulty], difficulty.upper())
         prev = None
         for _ in range(8):
             self._sleep(0.4)
             items = self.ensure_challenge_song_select(timeout_s)
-            rows = challenge_rows(items)
+            rows = challenge_rows(items, trial=self.trial)
             i = challenge_selected(rows)
             if i is None or not same_title(rows[i][0], select_panel_title(items)):
                 prev = None
                 continue
             reading = (select_panel_title(items) or rows[i][0], all_perfect_mark(items))
             if prev is not None and same_title(prev[0], reading[0]) and prev[1] == reading[1]:
-                logger.debug("挑战演出：%s %s%s", reading[0], difficulty.upper(), " 已 AP" if reading[1] else " 未 AP")
+                logger.debug("%s：%s %s%s", self.song_screen, reading[0], difficulty.upper(), " 已 AP" if reading[1] else " 未 AP")
                 return reading
             prev = reading
-        raise self._fail("挑战演出乐曲选择页认不出选中的歌有没有 AP")
+        raise self._fail(f"{self.song_screen}页认不出选中的歌有没有 AP")
 
     def _tap_row(self, row: tuple[str, float]) -> None:
         self.tap((CHALLENGE_ROW_TAP_X, round(row[1])), row[0])

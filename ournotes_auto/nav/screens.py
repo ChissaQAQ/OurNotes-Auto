@@ -23,6 +23,8 @@ class Screen(StrEnum):
     # 挑战演出（部分活动期间开放，从演出首页的「挑战演出」进）：选曲页只有活动指定的几首歌，乐队确认页消耗挑战pt（CP）
     CHALLENGE_SONG_SELECT = "挑战演出-乐曲选择"
     CHALLENGE_BAND_CONFIRM = "挑战演出-乐队确认"
+    TRIAL_SONG_SELECT = "试炼乐曲-乐曲选择"
+    TRIAL_BAND_CONFIRM = "试炼乐曲-乐队确认"  # 依靠选曲页确定模式，乐队确认页的布局与自由演出相同
     CP_SETTING = "挑战pt消耗设置"  # 挑战演出乐队确认页「CP 设置」打开的弹窗：每局消耗 200/400/800/1600
     # 激奏舞台（从演出首页的「激奏舞台」进，多人对局）：首页「LIVE START」→ 匹配确认 → 正在匹配 → 匹配房间
     # （成员到齐后转盘定歌）→ 难度选择（点 EXPERT、准备完毕）→ 演奏 → 结果弹窗、排名页（先后不定）→ 普通的结算页 → 首页
@@ -133,6 +135,10 @@ NORMAL_SONG_SELECT_MARKS: tuple[tuple[str, Rect | None], ...] = (("RAT", TOP_BAR
 SONG_CATEGORY_ROI: Rect = (0, 110, 190, 70)
 SONG_CATEGORIES = ("原创", "翻唱", "全部")
 SONG_OK_ROI: Rect = (1060, 630, 210, 60)
+TRIAL_SONG_MARK_ROI: Rect = (700, 15, 300, 75)  # 试炼选曲页右侧曲目信息上方的「试炼乐曲」
+TRIAL_SCORE_TITLE_ROI: Rect = (500, 195, 280, 85)
+TRIAL_SCORE_TOTAL_ROI: Rect = (490, 270, 300, 60)
+TRIAL_SCORE_CLOSE_ROI: Rect = (540, 595, 200, 65)
 # 挑战演出乐队确认页：底部「消耗LB」的位置是「CP 设置」（图标读不出，只认「设置」），右上角是 CP 而不是 LB
 CP_BUTTON_ROI: Rect = (880, 635, 110, 60)
 CP_ICON_ROI: Rect = (990, 10, 50, 40)
@@ -390,6 +396,17 @@ def next_button(items: list[OcrItem]) -> OcrItem | None:
     return find(items, "下一步", NEXT_ROI, exact=True) or find(items, "继续", NEXT_ROI, exact=True)
 
 
+def trial_popup_close(items: list[OcrItem]) -> OcrItem | None:
+    """「试炼目标」或「试炼乐曲」累计分数盖在结算页上时，找底部的「点击关闭」。"""
+    if find(items, "试炼目标", TOP_CENTER_ROI, exact=True):
+        return find(items, "点击关闭", CLOSE_ROI, exact=True)
+    if find(items, "试炼乐曲", TRIAL_SCORE_TITLE_ROI, exact=True) and find(
+        items, "TOTALHIGHSCORE", TRIAL_SCORE_TOTAL_ROI, exact=True
+    ):
+        return find(items, "点击关闭", TRIAL_SCORE_CLOSE_ROI, exact=True)
+    return None
+
+
 def loading(items: list[OcrItem]) -> bool:
     """加载、下载中的画面（「NOW LOADING」、下载进度）。"""
     return any(text in it.text.upper() for it in items for text in LOADING_TEXTS)
@@ -444,7 +461,7 @@ def classify(items: list[OcrItem]) -> Screen:
         return arena
     if find(items, "ANKUP", RANK_UP_ROI) or find(items, "玩家等级", RANK_UP_ROI):
         return Screen.RANK_UP
-    if find(items, "关闭", CLOSE_ROI, exact=True):
+    if find(items, "关闭", CLOSE_ROI, exact=True) or trial_popup_close(items):
         return Screen.POPUP
     # 乐队确认页上点到综合能力打开的「综合能力详情」：左下「关闭」、右下「乐队强化」
     if find(items, "综合能力详情", POWER_TITLE_ROI) and find(items, "关闭", BOTTOM_LEFT_ROI, exact=True):
@@ -491,8 +508,11 @@ def classify(items: list[OcrItem]) -> Screen:
         if find(items, text, TITLE_ROI):
             if screen is Screen.ARENA_TOP and not any(find(items, mark) for mark in ARENA_TOP_MARKS):
                 continue
-            if screen is Screen.SONG_SELECT and _challenge_song_select(items):
-                return Screen.CHALLENGE_SONG_SELECT
+            if screen is Screen.SONG_SELECT:
+                if find(items, "试炼乐曲", TRIAL_SONG_MARK_ROI, exact=True):
+                    return Screen.TRIAL_SONG_SELECT
+                if _challenge_song_select(items):
+                    return Screen.CHALLENGE_SONG_SELECT
             # English 界面上「消耗LB」按钮也叫「Settings」，但上面有「Use All x1 Left」（全部消耗剩余n次）
             if screen is Screen.BAND_CONFIRM and (
                 (find(items, "设置", CP_BUTTON_ROI, exact=True) and not find(items, "全部消耗"))
@@ -885,16 +905,19 @@ CHALLENGE_ROW_TAP_X = 420
 _CHALLENGE_NOT_TITLE = re.compile(r"\W?L\s*[vV]|[\d\s.|Il!]+$|\W?\w?MV$")
 
 
-def challenge_rows(items: list[OcrItem]) -> list[tuple[str, float]]:
-    """挑战演出乐曲选择页上能看到的各行 (曲名, 中心 y)，从上到下。
+def challenge_rows(items: list[OcrItem], *, trial: bool = False) -> list[tuple[str, float]]:
+    """活动乐曲选择页上能看到的各行 (曲名, 中心 y)，从上到下。
 
     选中的一行整体右移，曲名左边的圆形标志（已 AP 的歌是「ALL」）也落进曲名的 x 范围：同一行只取最宽的一段。
     """
+    left, right = CHALLENGE_ROW_X
+    if trial:
+        left = 200  # 试炼页未选中的短曲名位置比挑战页更靠左
     rows: list[tuple[str, float, float]] = []
     for it in sorted(items, key=lambda it: it.cy):
         t = _compact(it.text)
         cx = it.x + it.w / 2
-        if len(t) < 2 or not CHALLENGE_ROW_X[0] <= cx <= CHALLENGE_ROW_X[1] or not 60 <= it.cy <= 640:
+        if len(t) < 2 or not left <= cx <= right or not 60 <= it.cy <= 640:
             continue
         if _CHALLENGE_NOT_TITLE.match(t):
             continue

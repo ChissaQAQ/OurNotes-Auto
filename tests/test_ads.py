@@ -905,6 +905,25 @@ def test_cm_recruit_page_opens_on_ticket_banner(clock, caplog):
     assert_clean(game)
 
 
+def test_cm_recruit_can_find_banner_after_scroll_lands_on_ticket_pool(clock):
+    """开始时 CM 横幅在可见区之外，滑一下后出现，但当前池的顶栏只显示招募券。"""
+    game = AdGame(clock, cm=1)
+    read = game.read
+    game.read = lambda frame, roi=None: [
+        it for it in read(frame, roi) if game.state != "recruit_cm_list" or it.text != "观看"
+    ]
+    nav = ad_nav(game, clock)
+
+    def scroll(*args):
+        assert game.state == "recruit_cm_list"
+        game.state = "recruit_ticket_banner"
+
+    nav._drag = scroll
+    assert nav.run_ads(["recruit"]) == []
+    assert (game.state, game.cm, game.watched) == ("home", 0, 1)
+    assert_clean(game)
+
+
 def test_cm_banner_first_helpers():
     """用招募券的横幅：认得出是招募页、读不到星钻数、左侧的「观看CM招募」认得出（点它）。"""
     items = load_items("recruit_ticket_banner")

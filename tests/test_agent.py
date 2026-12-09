@@ -125,6 +125,7 @@ def test_run_settings_repeat():
         "loop.song_mode": "current",
         "loop.max_plays": "0",
         "loop.challenge": "false",
+        "loop.trial": "false",
         "loop.arena": "false",
         "game.lb_cost": "null",
         "game.lb_auto": "false",
@@ -241,6 +242,7 @@ def test_run_settings_ap():
         "device.touch": "minitouch",
         "loop.max_plays": "0",
         "loop.challenge": "false",
+        "loop.trial": "false",
         "loop.arena": "false",
         "loop.song_mode": "ap",
         "loop.ap_difficulties": "expert,hard,normal,easy",
@@ -268,6 +270,7 @@ def test_run_settings_challenge():
         "device.touch": "minitouch",
         "loop.max_plays": "0",
         "loop.challenge": "true",
+        "loop.trial": "false",
         "loop.arena": "false",
         "loop.song_mode": "rotate",
         "game.difficulty": "expert",
@@ -300,12 +303,24 @@ def test_run_settings_challenge():
         assert run_settings(task, ATTACH)["loop.challenge"] == "false", task
 
 
+@pytest.mark.parametrize("cost, lb_cost, auto", [(3, "3", "false"), (5, "5", "false"), ("auto", "null", "true")])
+def test_run_settings_trial(cost, lb_cost, auto):
+    sets = run_settings("trial", {**ATTACH, "clear_lb_cost": cost, "challenge_cost": 1600})
+    assert sets["loop.trial"] == "true"
+    assert sets["loop.challenge"] == sets["loop.arena"] == "false"
+    assert sets["loop.song_mode"] == "rotate"
+    assert sets["game.lb_cost"] == lb_cost and sets["game.lb_auto"] == auto
+    assert sets["loop.until_lb_empty"] == "true"
+    assert "game.challenge_cost" not in sets
+
+
 def test_run_settings_arena():
     """激奏舞台：选乐队（轮流时另有每个乐队的局数）；LB 同重复刷歌，挂机（激奏舞台）同挂机、定时领取。"""
     assert run_settings("arena", ATTACH) == {
         "device.touch": "minitouch",
         "loop.max_plays": "0",
         "loop.challenge": "false",
+        "loop.trial": "false",
         "loop.arena": "true",
         "loop.arena_band": "current",
         "game.difficulty": "expert",  # 资源是旧版、没有选项「难度」时（#134）

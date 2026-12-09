@@ -595,9 +595,9 @@ class StoryMixin:
 
     def _daily_event(self) -> None:
         """演出首页 → 活动页 → 活动故事：把活动故事、视角故事两个分页里有红点的话看完。没有限时活动时跳过。"""
-        if not self._open_event_page():
+        button = self._open_event_page()
+        if button is None:
             return
-        button = event_story_button(self._items)
         if not self._badge(_offset(center(button), EVENT_STORY_BADGE_OFFSET)):
             logger.info("活动故事：没有没看过的")
             return
@@ -610,42 +610,46 @@ class StoryMixin:
                 watched += self._event_episodes(tab, badge, name)
         logger.info("活动故事：看了 %d 话", watched)
 
-    def _open_event_page(self, timeout_s: float = 30.0) -> bool:
-        """主界面 → 演出首页 → 活动页，停在有「活动故事」按钮的活动页。
-        演出首页没有「活动」（现在没有限时活动）、活动页上没有「活动故事」时返回 False。"""
+    def _open_event_page(self, timeout_s: float = 30.0) -> OcrItem | None:
+        """从主界面打开限时活动，等页面稳定后返回「活动故事」按钮。"""
         self.tap(BTN_HOME_LIVE, "演出")
         deadline = time.monotonic() + timeout_s
         tapped = None
+        story_seen = False
         while time.monotonic() < deadline:
             self._sleep(1.0)
             screen, items = self.look()
-            if event_story_button(items) is not None:
-                self._sleep(1.0)  # 等红点出来
-                self.look()
-                return True
             if event_select_open(items):
+                story_seen = False
                 ongoing = ongoing_event(items)
                 if ongoing is None:
                     logger.info("活动故事：活动选择里没有举办中的活动")
                     self.tap(EVENT_SELECT_CLOSE, "关闭")
-                    return False
+                    return None
                 x, y = center(ongoing)
                 self.tap((x, y + EVENT_SELECT_CARD_DY), f"活动·{ongoing.text.strip()}")
                 tapped = time.monotonic()
                 continue
             if self._dismiss(screen, items):
+                story_seen = False
+                continue
+            button = event_story_button(items)
+            if button is not None and story_seen:
+                return button
+            story_seen = button is not None  # 下一帧核对按钮还在，并等红点出来
+            if story_seen:
                 continue
             if screen is Screen.LIVE_TOP and tapped is None:
                 entry = find(items, "活动", EVENT_ENTRY_ROI, exact=True)
                 if entry is None:
                     logger.info("活动故事：演出首页没有「活动」（现在没有限时活动）")
-                    return False
+                    return None
                 self.tap(center(entry), "活动")
                 tapped = time.monotonic()
             elif tapped is not None and time.monotonic() - tapped > 15:
                 break
         logger.info("活动故事：没能打开活动页，或活动页上没有「活动故事」")
-        return False
+        return None
 
     def _event_episodes(self, tab: tuple[int, int], badge: tuple[int, int], label: str) -> int:
         """切到 ``tab`` 分页，把有红点的卡片逐个看完，返回看了几话。看得到的都没红点、分页上还有时往左拖一次。"""

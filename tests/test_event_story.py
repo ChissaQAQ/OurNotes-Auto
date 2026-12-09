@@ -253,6 +253,33 @@ def test_event_story_watches_both_tabs(clock):
     assert [p for s, p in game.taps if s == "event_page"] == [STORY_BUTTON]
 
 
+def test_event_story_closes_popup_that_appears_after_opening_page(clock):
+    class PopupEventGame(EventGame):
+        page_reads = 0
+        covered = False
+        closed = False
+
+        def read_items(self):
+            if self.state == "event_page" and not self.closed:
+                self.page_reads += 1
+                if self.page_reads >= 2:
+                    self.covered = True
+                    return [OcrItem(616, 640, 48, 24, "关闭")]
+            return super().read_items()
+
+        def tap(self, x, y):
+            if self.covered and not self.closed:
+                assert near((x, y), (640, 652))
+                self.closed = True
+            else:
+                super().tap(x, y)
+
+    game = PopupEventGame(story=("新曲",), pov=())
+    nav = story_nav(game, clock)
+    assert nav.run_daily(["event"]) == []
+    assert game.closed and game.watched == ["新曲"]
+
+
 def test_event_story_nothing_unread(clock):
     game = EventGame(story_read=("新曲", "慢慢来", "指南针"), pov_read=("上吧", "满满地"))
     nav = story_nav(game, clock)
