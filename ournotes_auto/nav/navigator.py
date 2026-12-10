@@ -53,7 +53,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from ..config import Config
+from ..config import TRIAL_LB_COST, Config
 from ..device.base import FrameSource
 from ..humanize import Humanizer
 from ..player.guard import load_template, pause_visible
@@ -1062,7 +1062,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
     def _lb_want(self) -> int | None:
         want = self.cfg.game.lb_cost
         if want is None and self.trial:
-            return 3
+            return TRIAL_LB_COST
         if want and self._lb_empty_at is not None and time.monotonic() - self._lb_empty_at < LB_EMPTY_RETRY_S:
             return 0
         return want

@@ -961,6 +961,22 @@ def test_read_result_closes_trial_total_score_popup():
     assert [screen for screen, _ in game.taps] == ["trial_score_popup", "result"]
 
 
+def test_trial_labels_on_japanese_song_selection_and_results():
+    song_select = [
+        dataclasses.replace(item, text=localize("トライ楽曲")) if item.text == "试炼乐曲" else item
+        for item in load_items("trial_song_select")
+    ]
+    assert classify(song_select) is Screen.TRIAL_SONG_SELECT
+    words = {"试炼乐曲": "トライ楽曲", "点击关闭": "タップで閉じる"}
+    result = [
+        dataclasses.replace(item, text=localize(words.get(item.text, item.text)))
+        for item in load_items("trial_score_popup")
+    ]
+    assert classify(result) is Screen.POPUP
+    targets = [OcrItem(590, 23, 100, 28, localize("トライ目標")), OcrItem(578, 649, 123, 37, localize("タップして閉じる"))]
+    assert classify(targets) is Screen.POPUP
+
+
 def test_checkin_popups_over_result():
     """每周第 5 天的第一局（#132）：达成奖励列表（点了两下才关掉）、「已完成演出打卡！」、「演出打卡奖励」（选 1 个）、
     又一次「已完成演出打卡！」接连盖在结算页上：都点掉后照常读到结果，不当成关不掉；奖励只点 OK（拿默认选中的）。"""
@@ -1625,13 +1641,15 @@ class RefillGame(LbGame):
         super().tap(x, y)
 
 
-def refill_nav(game, limit=0, cost=3):
+def refill_nav(game, limit=0, cost=3, trial=False):
     cfg = Config()
     cfg.game.difficulty = "expert"
     cfg.game.lb_cost = cost
     cfg.game.lb_refill = True
     cfg.game.lb_refill_limit = limit
+    cfg.loop.trial = trial
     nav = GameNavigator(cfg, game, game, game, settle_s=0)
+    nav._in_trial = trial  # 已从试炼选曲页进入共用的乐队确认页
     nav._sleep = lambda s: None
     return nav
 
@@ -1654,10 +1672,11 @@ def test_plan_refill():
     assert navigator.plan_refill([LbDrink("", 1, 2, 3, 212)], 3, None) == [1]  # 已经选了 2 瓶
 
 
-def test_refill_when_short():
+@pytest.mark.parametrize("trial", [False, True])
+def test_refill_when_short(trial):
     """持有少于每局消耗时从消耗设置进去，在「道具」页用小型饮料补够，再按配置的消耗开始。"""
     game = RefillGame(cost=3, held=1)
-    nav = refill_nav(game)
+    nav = refill_nav(game, trial=trial)
     nav.start_live()
     assert game.state == "loading" and game.cost == 3
     assert game.held == 3 and game.owned == {1: 22, 10: 5}
@@ -3006,10 +3025,11 @@ def test_challenge_enter_and_set_cost():
     assert not tapped(game, SKIP, 30)
 
 
-@pytest.mark.parametrize("cost,start", [(None, "trial_live_top"), (0, "trial_band_confirm")])
+@pytest.mark.parametrize("cost,start", [(None, "trial_live_top"), (None, "ja_trial_live_top"), (0, "trial_band_confirm")])
 def test_trial_live_uses_lb_and_can_resume_from_band(monkeypatch, cost, start):
     """试炼入口、选曲和乐队页用实机 OCR；从没有模式标记的乐队页开始时先返回确认。"""
     monkeypatch.setitem(TRANSITIONS, "trial_live_top", [((870, 637), "trial_song_select")])
+    monkeypatch.setitem(TRANSITIONS, "ja_trial_live_top", [((872, 636), "trial_song_select")])
     monkeypatch.setitem(TRANSITIONS, "trial_song_select", [((1163, 670), "trial_band_confirm")])
     monkeypatch.setitem(TRANSITIONS, "trial_band_confirm", [((56, 38), "trial_song_select"), ((1140, 638), "live_options")])
     monkeypatch.setitem(TRANSITIONS, "result_exp", [((1104, 660), "trial_song_select")])
@@ -3037,6 +3057,8 @@ def test_trial_live_uses_lb_and_can_resume_from_band(monkeypatch, cost, start):
     assert classify(load_items("trial_song_select")) is Screen.TRIAL_SONG_SELECT
     nav.ensure_band_confirm()
     assert nav.last_screen is Screen.TRIAL_BAND_CONFIRM
+    if start == "ja_trial_live_top":
+        assert game.taps[0] == (start, (872, 636))
     assert nav.selected_song().title == "叶有灯"
     assert nav.ensure_challenge_song_select() == load_items("trial_song_select")
     rows, selected = nav._challenge_rows(timeout_s=1)

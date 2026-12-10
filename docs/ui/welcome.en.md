@@ -1,3 +1,10 @@
+# What's New in v0.2.8.7
+
+- Fixed recognition of the 「トライ楽曲」 entry on the Japanese LIVE top page (#161).
+- Added an optional Boost Drink refill for Trial LIVE. It is off by default.
+
+Full release notes: https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.2.8.7
+
 # What's New in v0.2.8.6
 
 - Added Trial LIVE as a separate task. It uses the Clear LB options and defaults to 3 LB per round.

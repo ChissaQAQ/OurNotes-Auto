@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from .config import Config, parse_daily_time
+from .config import TRIAL_LB_COST, Config, parse_daily_time
 from .context import SetupError, game_restarter, open_context
 from .context import open_device as _device
 from .context import open_ocr as _ocr
@@ -336,6 +336,8 @@ def cmd_run(cfg: Config, args) -> int:
         cfg.loop.challenge = True
     if args.trial:
         cfg.loop.trial = True
+    if cfg.loop.trial and cfg.game.lb_cost is None and not cfg.game.lb_auto:
+        cfg.game.lb_cost = TRIAL_LB_COST
     if args.challenge_cost is not None:
         cfg.game.challenge_cost = args.challenge_cost
     if args.challenge_auto:
@@ -745,7 +747,7 @@ def register(sub) -> None:
     sp.add_argument(
         "--trial",
         action="store_true",
-        help="从「试炼乐曲」进入试炼演出，默认每局消耗 3 LB，LB 不足时结束；可用 --lb-cost 设置消耗",
+        help=f"从「试炼乐曲」进入试炼演出，默认每局消耗 {TRIAL_LB_COST} LB，LB 不足时结束；可用 --lb-cost 设置消耗",
     )
     sp.add_argument(
         "--arena",

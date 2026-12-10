@@ -179,6 +179,9 @@ def test_run_trial_arg(monkeypatch):
     fake_run(monkeypatch, launched=False, trial=True, song_mode="rotate", lb_cost=0)
     cfg = runner.Runner.args[0]
     assert cfg.loop.trial and not cfg.loop.challenge and cfg.game.lb_cost == 0
+    fake_run(monkeypatch, launched=False, trial=True, lb_refill=5)
+    cfg = runner.Runner.args[0]
+    assert cfg.game.lb_cost == 3 and cfg.game.lb_refill and cfg.game.lb_refill_limit == 5
     with pytest.raises(commands.SetupError, match="不能同时打开"):
         fake_run(monkeypatch, launched=False, trial=True, challenge=True)
 
