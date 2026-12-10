@@ -21,6 +21,7 @@ INTL_PACKAGE = "com.bilibili.sirius.official"  # 国际服（B 站账号登录�
 INTL_PLAY_PACKAGE = "com.bilibili.sirius"  # 国际服的 Google Play 版：界面、账号和上面的一样，只是包名不同
 INTL_PACKAGES = (INTL_PACKAGE, INTL_PLAY_PACKAGE)
 JP_PACKAGE = "com.bushiroad.sirius"  # 日服（要从 Google Play 安装才能打开）
+TRIAL_LB_COST = 3
 
 
 @dataclass

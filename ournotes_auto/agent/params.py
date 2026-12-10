@@ -263,6 +263,7 @@ def _event_live_settings(task: str, attach: Mapping[str, Any]) -> dict[str, str]
         sets["loop.ap_first_difficulties"] = ",".join(reversed(DIFFICULTIES)) if high_first else difficulty
     if task == "trial":
         sets.update(_lb_cost(attach, "clear_lb_cost", 1))
+        sets.update(_lb_refill(attach))
         sets["loop.until_lb_empty"] = "true"
     else:
         sets.update(_challenge_cost(attach))
@@ -331,7 +332,7 @@ def run_settings(task: str, attach: Mapping[str, Any]) -> dict[str, str]:
     ``daily_claim`` ``daily_claim_time``（每天定时领取日常），其他任务不领；还有 ``rerun_daily``（见 :func:`_rerun`）。
     挑战演出只有 ``challenge_song_mode``（current / rotate / ap_first）、``difficulty`` 和 ``challenge_cost``
     （``keep`` 或 200/400/800/1600），不用 LB 相关的选项。
-    试炼演出使用同样的选曲和难度设置，LB 消耗用清体力的 ``clear_lb_cost``。
+    试炼演出使用同样的选曲和难度设置，LB 消耗和道具补充选项与清体力相同。
     激奏舞台 / 挂机（激奏舞台）没有选曲，另有 ``arena_difficulty``（四个难度）和 ``arena_band``（current、各乐队或
     rotate，rotate 时还有 ``arena_games_per_band``），LB 选项分别同重复刷歌 / 挂机，挂机（激奏舞台）同样定时领取。
     """

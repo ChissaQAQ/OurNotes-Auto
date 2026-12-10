@@ -311,7 +311,12 @@ def test_run_settings_trial(cost, lb_cost, auto):
     assert sets["loop.song_mode"] == "rotate"
     assert sets["game.lb_cost"] == lb_cost and sets["game.lb_auto"] == auto
     assert sets["loop.until_lb_empty"] == "true"
+    assert sets["game.lb_refill"] == "false"
     assert "game.challenge_cost" not in sets
+    with_refill = {**ATTACH, "clear_lb_cost": cost, "lb_refill": True, "lb_refill_count": 8}
+    sets = run_settings("trial", with_refill)
+    assert sets["game.lb_refill"] == "true" and sets["game.lb_refill_limit"] == "8"
+    assert run_settings("challenge", with_refill)["game.lb_refill"] == "false"
 
 
 def test_run_settings_arena():

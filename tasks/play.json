@@ -95,7 +95,7 @@
             "entry": "OurNotes_Trial",
             "group": ["play"],
             "description": "$task.Trial.desc",
-            "option": ["ChallengeSongMode", "Difficulty", "ClearLbCost", "MaxPlays"]
+            "option": ["ChallengeSongMode", "Difficulty", "ClearLbCost", "LbRefill", "MaxPlays"]
         },
         {
             "name": "激奏舞台",
