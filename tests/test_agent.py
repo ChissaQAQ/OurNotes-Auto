@@ -319,6 +319,29 @@ def test_run_settings_trial(cost, lb_cost, auto):
     assert run_settings("challenge", with_refill)["game.lb_refill"] == "false"
 
 
+@pytest.mark.parametrize("cost", ["auto", 5, 4, 3, 2, 1, 0])
+def test_trial_idle_options(cost):
+    """从界面选项一直检查到试炼挂机参数。固定 0 不用 LB，普通试炼仍然用完就停。"""
+    play = _load("tasks/play.json")
+    tasks = {task["entry"]: task["option"] for task in play["task"]}
+    assert "ClearLbCost" in tasks["OurNotes_Trial"]
+    assert "TrialIdleLbCost" in tasks["OurNotes_TrialIdle"]
+    option = play["option"]["TrialIdleLbCost"]
+    assert option["default_case"] == "3"
+    case, = (case for case in option["cases"] if case["name"] == str(cost))
+    override = case["pipeline_override"]["OurNotesParam"]["attach"]
+    sets = run_settings("trial_idle", {**ATTACH, **override, "max_plays": 7, "lb_refill": True, "lb_refill_count": 2})
+    assert sets["loop.trial"] == sets["loop.wait_lb"] == "true"
+    assert sets["loop.challenge"] == sets["loop.arena"] == sets["loop.use_skip"] == "false"
+    assert sets["loop.until_lb_empty"] == ("false" if cost == 0 else "true")
+    assert sets["game.lb_cost"] == ("null" if cost == "auto" else str(cost))
+    assert sets["game.lb_auto"] == ("true" if cost == "auto" else "false")
+    assert sets["game.lb_refill_limit"] == "2"
+    assert sets["loop.studio_claim_hours"] == "4" and sets["loop.daily_claim_time"] == "22:30"
+    assert sets["loop.song_mode"] == "rotate" and sets["loop.max_plays"] == "7"
+    assert run_settings("trial", ATTACH)["loop.wait_lb"] == "false"
+
+
 def test_run_settings_arena():
     """激奏舞台：选乐队（轮流时另有每个乐队的局数）；LB 同重复刷歌，挂机（激奏舞台）同挂机、定时领取。"""
     assert run_settings("arena", ATTACH) == {
@@ -630,7 +653,7 @@ def test_agent_argv_rerun_daily(mumu_root):
 
     controller = adb_info("127.0.0.1:16416", str(mumu_root / "nx_main" / "adb.exe"))
     on = {**ATTACH, "rerun_daily": True}
-    for task in ("idle", "arena_idle"):
+    for task in ("idle", "arena_idle", "trial_idle"):
         _, argv = agent_argv({"task": task, "attach": on, "controller": controller, "rerun_since": 1761600000.5})
         args = build_parser().parse_args(argv)
         cfg = Config()

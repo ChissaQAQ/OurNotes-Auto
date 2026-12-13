@@ -1,3 +1,10 @@
+# What's New in v0.2.8.8
+
+- Fixed a stall on the EX Trial Goals screen after a LIVE.
+- Added AFK Farming (Trial LIVE). Wait for LB to recover or play with a fixed cost of 0 LB (#164).
+
+See https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.2.8.8
+
 # What's New in v0.2.8.7
 
 - Fixed recognition of the 「トライ楽曲」 entry on the Japanese LIVE top page (#161).

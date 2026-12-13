@@ -674,6 +674,27 @@ def test_wait_lb_resumes_same_song(tmp_path):
     assert calls[: len(expected)] == expected
 
 
+@pytest.mark.parametrize("cost,need", [(3, 3), (None, 1)])
+def test_trial_idle_retries_selected_song_after_recovery(tmp_path, cost, need):
+    """试炼轮换时因 LB 耗尽没开打，恢复到固定档或自动档的门槛后仍打同一首。"""
+    from ournotes_auto.sources import make_source
+
+    runner, nav, starts, statuses = idle(tmp_path, [(need - 1, 60), (need, 120), (need, None)])
+    runner.cfg.loop.trial = True
+    runner.cfg.loop.song_mode = "rotate"
+    runner.cfg.loop.until_lb_empty = True
+    runner.cfg.game.lb_cost = cost
+    runner.cfg.game.lb_auto = cost is None
+    runner.source = make_source(runner.cfg)
+    nav.next_challenge_song = lambda: nav.calls.append("rotate")
+    stats = runner.run()
+    assert stats.plays == 3 and stats.failures == 0 and not statuses
+    assert starts == ["stop"] * 4
+    assert [c for c in nav.calls if c in ("rotate", "start", "lb_check")] == [
+        "start", "rotate", "start", "lb_check", "start", "rotate", "start"
+    ]
+
+
 def test_stop_while_waiting_lb_is_not_a_failure(tmp_path):
     runner, nav, starts, _ = idle(tmp_path, [(1, 600)])
 

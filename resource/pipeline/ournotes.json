@@ -183,6 +183,17 @@
             }
         }
     },
+    "OurNotes_TrialIdle": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "OurNotesRun",
+                "custom_action_param": {
+                    "task": "trial_idle"
+                }
+            }
+        }
+    },
     "OurNotes_Arena": {
         "action": {
             "type": "Custom",

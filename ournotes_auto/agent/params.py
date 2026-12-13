@@ -25,6 +25,7 @@ TASKS = {
     "ap": "AP补完",
     "challenge": "挑战演出",
     "trial": "试炼演出",
+    "trial_idle": "挂机（试炼演出）",
     "arena": "激奏舞台",
     "arena_idle": "挂机（激奏舞台）",
     "quit": "退出游戏",
@@ -32,8 +33,9 @@ TASKS = {
     "notify_test": "推送测试",
 }
 LOCAL_TASKS = {"records", "notify_test"}  # 不需要连接模拟器
-RUN_TASKS = ("repeat", "clear_lb", "idle", "ap", "challenge", "trial", "arena", "arena_idle")  # 连续演奏（``run``）的任务
-IDLE_TASKS = ("idle", "arena_idle")  # 挂机：LB 用完等恢复、定时领取
+RUN_TASKS = ("repeat", "clear_lb", "idle", "ap", "challenge", "trial", "trial_idle", "arena", "arena_idle")
+IDLE_TASKS = ("idle", "arena_idle", "trial_idle")  # 挂机：LB 用完等恢复、定时领取
+TRIAL_TASKS = ("trial", "trial_idle")
 # 领取日常的各项（与 ``daily --jobs`` 一致），界面上的开关是 attach 里的 ``daily_<项目>``
 DAILY_JOBS = ("studio", "story", "event", "missions", "pass", "limited", "beginner", "tgw", "recruit", "gifts")
 NEW_DAILY_JOBS = frozenset(("event", "recruit"))  # 后加的项目：资源是旧版、attach 里没有时不做
@@ -261,10 +263,12 @@ def _event_live_settings(task: str, attach: Mapping[str, Any]) -> dict[str, str]
     }
     if mode == "ap_first":
         sets["loop.ap_first_difficulties"] = ",".join(reversed(DIFFICULTIES)) if high_first else difficulty
-    if task == "trial":
-        sets.update(_lb_cost(attach, "clear_lb_cost", 1))
+    if task in TRIAL_TASKS:
+        idle = task in IDLE_TASKS
+        sets.update(_lb_cost(attach, "clear_lb_cost", 0 if idle else 1))
         sets.update(_lb_refill(attach))
-        sets["loop.until_lb_empty"] = "true"
+        sets["loop.until_lb_empty"] = "true" if _lb_spends(sets) else "false"
+        sets["loop.wait_lb"] = "true" if idle else "false"
     else:
         sets.update(_challenge_cost(attach))
     return sets
@@ -332,7 +336,7 @@ def run_settings(task: str, attach: Mapping[str, Any]) -> dict[str, str]:
     ``daily_claim`` ``daily_claim_time``（每天定时领取日常），其他任务不领；还有 ``rerun_daily``（见 :func:`_rerun`）。
     挑战演出只有 ``challenge_song_mode``（current / rotate / ap_first）、``difficulty`` 和 ``challenge_cost``
     （``keep`` 或 200/400/800/1600），不用 LB 相关的选项。
-    试炼演出使用同样的选曲和难度设置，LB 消耗和道具补充选项与清体力相同。
+    试炼演出使用同样的选曲和难度设置，LB 选项与清体力相同；挂机（试炼演出）还可固定消耗 0，支持定时领取。
     激奏舞台 / 挂机（激奏舞台）没有选曲，另有 ``arena_difficulty``（四个难度）和 ``arena_band``（current、各乐队或
     rotate，rotate 时还有 ``arena_games_per_band``），LB 选项分别同重复刷歌 / 挂机，挂机（激奏舞台）同样定时领取。
     """
@@ -343,7 +347,7 @@ def run_settings(task: str, attach: Mapping[str, Any]) -> dict[str, str]:
         "device.touch": _choice(attach, "touch", TOUCH_MODES),
         "loop.max_plays": str(_int(attach, "max_plays", 0)),
         "loop.challenge": "true" if task == "challenge" else "false",
-        "loop.trial": "true" if task == "trial" else "false",
+        "loop.trial": "true" if task in TRIAL_TASKS else "false",
         "loop.arena": "false",
         "loop.studio_claim_hours": _studio_claim(attach) if idle else "0",
         "loop.daily_claim_time": _daily_claim(attach) if idle else "",
@@ -355,7 +359,7 @@ def run_settings(task: str, attach: Mapping[str, Any]) -> dict[str, str]:
         sets["loop.min_fps"] = "0"
     if task == "ap":
         return {**sets, **_ap_settings(attach)}
-    if task in ("challenge", "trial"):
+    if task == "challenge" or task in TRIAL_TASKS:
         return {**sets, **_event_live_settings(task, attach)}
     if task in ("arena", "arena_idle"):
         return {**sets, **_arena_settings(task, attach)}
