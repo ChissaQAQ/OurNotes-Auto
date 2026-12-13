@@ -98,6 +98,23 @@
             "option": ["ChallengeSongMode", "Difficulty", "ClearLbCost", "LbRefill", "MaxPlays"]
         },
         {
+            "name": "挂机（试炼演出）",
+            "label": "$task.TrialIdle",
+            "entry": "OurNotes_TrialIdle",
+            "group": ["play"],
+            "description": "$task.TrialIdle.desc",
+            "option": [
+                "ChallengeSongMode",
+                "Difficulty",
+                "TrialIdleLbCost",
+                "LbRefill",
+                "StudioClaim",
+                "DailyClaim",
+                "RerunDaily",
+                "MaxPlays"
+            ]
+        },
+        {
             "name": "激奏舞台",
             "label": "$task.Arena",
             "entry": "OurNotes_Arena",
@@ -451,6 +468,47 @@
                             }
                         }
                     }
+                }
+            ],
+            "default_case": "3"
+        },
+        "TrialIdleLbCost": {
+            "type": "select",
+            "label": "$opt.ClearLbCost",
+            "description": "$opt.TrialIdleLbCost.desc",
+            "cases": [
+                {
+                    "name": "auto",
+                    "label": "$opt.LbCost.auto",
+                    "description": "$opt.IdleLbCost.auto.desc",
+                    "pipeline_override": { "OurNotesParam": { "attach": { "clear_lb_cost": "auto" } } }
+                },
+                {
+                    "name": "5",
+                    "label": "$opt.LbCost.5",
+                    "pipeline_override": { "OurNotesParam": { "attach": { "clear_lb_cost": 5 } } }
+                },
+                {
+                    "name": "4",
+                    "label": "$opt.LbCost.4",
+                    "pipeline_override": { "OurNotesParam": { "attach": { "clear_lb_cost": 4 } } }
+                },
+                {
+                    "name": "3",
+                    "pipeline_override": { "OurNotesParam": { "attach": { "clear_lb_cost": 3 } } }
+                },
+                {
+                    "name": "2",
+                    "pipeline_override": { "OurNotesParam": { "attach": { "clear_lb_cost": 2 } } }
+                },
+                {
+                    "name": "1",
+                    "pipeline_override": { "OurNotesParam": { "attach": { "clear_lb_cost": 1 } } }
+                },
+                {
+                    "name": "0",
+                    "label": "$opt.LbCost.0",
+                    "pipeline_override": { "OurNotesParam": { "attach": { "clear_lb_cost": 0 } } }
                 }
             ],
             "default_case": "3"

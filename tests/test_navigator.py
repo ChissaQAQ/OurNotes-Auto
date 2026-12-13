@@ -874,9 +874,10 @@ def test_event_result_pages():
     assert [s for s, _ in game.taps] == ["result_exp_next", "event_story_unlock", "event_pt_reward", "result_event"]
 
 
-def test_leave_result_closes_trial_targets(monkeypatch):
-    """羁绊结算后盖着「试炼目标」，关掉才看得见「再次演出」。"""
-    items = [OcrItem(590, 23, 99, 28, "试炼目标"), OcrItem(578, 649, 123, 37, "点击关闭")]
+@pytest.mark.parametrize("title", [OcrItem(590, 23, 99, 28, "试炼目标"), OcrItem(576, 26, 128, 24, "EX试炼目标")])
+def test_leave_result_closes_trial_targets(monkeypatch, title):
+    """羁绊结算后盖着普通或 EX 试炼目标，关掉才看得见「再次演出」。"""
+    items = [title, OcrItem(578, 649, 122, 37, "点击关闭")]
 
     class TrialGame(FakeGame):
         def read(self, frame, roi=None):
@@ -890,6 +891,8 @@ def test_leave_result_closes_trial_targets(monkeypatch):
     nav = make_nav(game, game, game)
     fake_clock(monkeypatch, nav)
     assert classify(items[1:]) is Screen.UNKNOWN
+    assert classify([title]) is Screen.UNKNOWN
+    assert classify([dataclasses.replace(title, text="试炼目标奖励"), items[1]]) is Screen.UNKNOWN
     assert classify(items) is Screen.POPUP
     nav.leave_result()
     assert game.state == "song_select"
@@ -973,8 +976,9 @@ def test_trial_labels_on_japanese_song_selection_and_results():
         for item in load_items("trial_score_popup")
     ]
     assert classify(result) is Screen.POPUP
-    targets = [OcrItem(590, 23, 100, 28, localize("トライ目標")), OcrItem(578, 649, 123, 37, localize("タップして閉じる"))]
-    assert classify(targets) is Screen.POPUP
+    for title in ("トライ目標", "EXトライ目標"):
+        targets = [OcrItem(590, 23, 100, 28, localize(title)), OcrItem(578, 649, 123, 37, localize("タップして閉じる"))]
+        assert classify(targets) is Screen.POPUP
 
 
 def test_checkin_popups_over_result():
@@ -3070,7 +3074,7 @@ def test_trial_live_uses_lb_and_can_resume_from_band(monkeypatch, cost, start):
             nav.start_live()
         assert game.state == "trial_band_confirm" and costs == [3]
     else:
-        nav.start_live()
+        nav.start_live("auto")  # 挂机传入 auto，试炼的 0 仍固定不消耗
         assert game.state == "loading" and costs == [0]
         game.state = "result_exp"
         nav.leave_result()

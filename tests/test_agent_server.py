@@ -193,6 +193,8 @@ def test_run_history():
     check('''
 from ournotes_auto.agent import params, server
 assert server.IDLE_TASKS == params.IDLE_TASKS and set(server.NO_RERUN) <= set(params.TASKS)
+assert server._reruns("trial_idle", {"rerun_daily": True, "max_plays": 0})
+assert "trial_idle" in server.RUN_TASKS
 now = [1000.0]
 h = server.RunHistory(clock=lambda: now[0])
 attach = {"song_mode": "random"}

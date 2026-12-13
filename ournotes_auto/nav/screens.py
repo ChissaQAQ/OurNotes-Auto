@@ -398,7 +398,7 @@ def next_button(items: list[OcrItem]) -> OcrItem | None:
 
 def trial_popup_close(items: list[OcrItem]) -> OcrItem | None:
     """「试炼目标」或「试炼乐曲」累计分数盖在结算页上时，找底部的「点击关闭」。"""
-    if find(items, "试炼目标", TOP_CENTER_ROI, exact=True):
+    if any(find(items, title, TOP_CENTER_ROI, exact=True) for title in ("试炼目标", "EX试炼目标")):
         return find(items, "点击关闭", CLOSE_ROI, exact=True)
     if find(items, "试炼乐曲", TRIAL_SCORE_TITLE_ROI, exact=True) and find(
         items, "TOTALHIGHSCORE", TRIAL_SCORE_TOTAL_ROI, exact=True
