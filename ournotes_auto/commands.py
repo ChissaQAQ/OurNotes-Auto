@@ -380,6 +380,8 @@ def cmd_run(cfg: Config, args) -> int:
         runner = Runner(cfg, ctx.nav, ctx.session, ctx.client, ctx.catalog, ctx.store, stop, source, update, tracker, gate)
         try:
             stats = runner.run()
+            if (stats.restart or stats.rerun) and cfg.game.lb_refill and getattr(args, "label", None):
+                print(f"OURNOTES_REFILL={ctx.nav.refill_remaining}", flush=True)
         except KeyboardInterrupt:
             stop.set()
             logger.info("已中断（共演奏 %d 局）", runner.stats.plays)
@@ -390,7 +392,7 @@ def cmd_run(cfg: Config, args) -> int:
     if stats.rerun:
         return EXIT_RERUN
     # 服务器维护时任务算失败（打过几局也一样，没打完）；激奏舞台很久都没匹配到对局（这个时段没人）算正常结束
-    return 0 if (stats.plays or not stats.failures or stats.unmatched) and not stats.maintenance else 1
+    return int(stats.failed)
 
 
 def _launch_game(cfg: Config) -> bool:
@@ -423,7 +425,7 @@ def _game_navigator(cfg: Config, args, source, touch):
         app_in_front=lambda: adb.app_in_front(cfg.device),
         front_window=lambda: adb.front_window(cfg.device),
         press_back=lambda: adb.press_back(cfg.device),
-        chores=RecordStore("data"),
+        chores=RecordStore("data", instance=cfg.device.instance),
     )
 
 
@@ -475,11 +477,11 @@ def cmd_switch_account(cfg: Config, args) -> int:
         nav = _game_navigator(cfg, args, source, touch)
         try:
             nav.switch_account(args.account, args.timeout)
-            store = RecordStore("data")
-            store.set_account(cfg.device.package, account_key(args.account))  # 「全部消耗」按账号记
-            if store.clear_ap_done():
-                logger.info("换了账号，之后优先没 AP 的歌时各难度重新检查")
             screen = nav.ensure_in_game(args.timeout)
+            store = RecordStore("data", instance=cfg.device.instance)
+            store.set_account(cfg.device.package, account_key(args.account))  # 「全部消耗」按账号记
+            if store.clear_ap_done(cfg.device.package):
+                logger.info("换了账号，之后优先没 AP 的歌时各难度重新检查")
         except NavigationError as e:
             if args.stop.is_set():
                 logger.info("已停止")

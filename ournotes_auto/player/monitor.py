@@ -53,8 +53,8 @@ class ComboWatcher:
     def stop(self) -> list[tuple[float, np.ndarray]]:
         self._stop.set()
         if self._thread is not None:
-            self._thread.join()
-        return self.samples
+            self._thread.join(timeout=0.25)
+        return list(self.samples)
 
     def _loop(self) -> None:
         y0, y1, x0, x1 = self._box
@@ -64,6 +64,8 @@ class ComboWatcher:
                 frame, t = self.source.grab()
             except Exception as e:  # 监视只用于调试，截图出错不能影响演奏
                 logger.warning("连击数监视截图失败，停止监视：%s", e)
+                return
+            if self._stop.is_set():
                 return
             self.samples.append((t, frame[y0:y1, x0:x1].copy()))
             next_t += self.interval_s

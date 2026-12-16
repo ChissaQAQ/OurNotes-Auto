@@ -694,6 +694,29 @@ def running(tmp_path):
     return sorted(p.name for p in (tmp_path / RUNNING).iterdir())
 
 
+def test_tracker_wait_only_writes_live(tmp_path, monkeypatch):
+    from ournotes_auto import stats
+
+    calls = []
+    refresh_page = stats.refresh
+
+    def count(*args):
+        calls.append(1)
+        return refresh_page(*args)
+
+    monkeypatch.setattr(stats, "refresh", count)
+    tracker = Tracker(tmp_path, "挂机", True)
+    tracker.start()
+    tracker.status("lb")
+    tracker.update(RunStats(lb_wait_s=60))
+    tracker.update(RunStats(lb_wait_s=120))
+    assert len(calls) == 1 and live_rows(tmp_path)
+    (tmp_path / "records.jsonl").touch()
+    tracker.update(RunStats(lb_wait_s=180))
+    tracker.finish(RunStats(lb_wait_s=180))
+    assert len(calls) == 3
+
+
 def test_tracker_lifecycle(tmp_path):
     """开始时写 running/<id>.json 并锁住 <id>.lock，每局后更新，结束时并进 sessions.jsonl；
     统计页上正在运行的这次也算时长。"""

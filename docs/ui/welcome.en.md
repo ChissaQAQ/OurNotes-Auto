@@ -1,3 +1,11 @@
+# What's New in v0.2.8.9
+
+- If an account switch fails, subsequent tasks for that account are skipped. Playlists now check the song and difficulty before playing or skipping.
+- Drink refills respect unlocked LB costs. AFK farming keeps the remaining allowance across daily resets and hot updates. Refills stop if the result is unclear.
+- Fixed interrupted runs being reported as complete. Improved emergency stops, multi-instance saves and stats refreshes. Use `export-logs` to create a redacted diagnostic summary.
+
+See https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.2.8.9
+
 # What's New in v0.2.8.8
 
 - Fixed a stall on the EX Trial Goals screen after a LIVE.

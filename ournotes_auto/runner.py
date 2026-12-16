@@ -287,12 +287,20 @@ class RunStats:
     no_match: int = 0  # 激奏舞台到了时限还没匹配到对局的次数（不算在 failures 里）
     unmatched: bool = False  # 激奏舞台 ARENA_NO_MATCH_S 都没匹配到对局，提前结束（不算失败）
     capped: bool = False  # 到了每日演奏上限（loop.daily_hours），提前结束（不算失败）
+    reason: str = ""
+
+    @property
+    def failed(self) -> bool:
+        if self.maintenance or self.reason in ("连续失败", "连续换歌失败", "画面冻结", "需要更新游戏", "没有可用谱面"):
+            return True
+        return not self.reason and bool(self.failures and not self.plays and not self.unmatched)
 
     def summary(self) -> str:
         skips = f"；跳过 {self.skips} 次" if self.skips else ""
         no_match = f"；没匹配到对局 {self.no_match} 次{'，提前结束' if self.unmatched else ''}" if self.no_match else ""
         capped = "；到了每日演奏上限，提前结束" if self.capped else ""
-        return f"共演奏 {self.plays} 局：FC {self.full_combo}，AP {self.all_perfect}，失败 {self.failures}{skips}{no_match}{capped}"
+        end = f"，{self.reason}，停止" if self.reason and self.failed else ""
+        return f"共演奏 {self.plays} 局：FC {self.full_combo}，AP {self.all_perfect}，失败 {self.failures}{skips}{no_match}{capped}{end}"
 
 
 class FrameRateWatch:
@@ -394,10 +402,15 @@ class Runner:
         label = self.nav.selected_song()
         want = self.source.difficulty
         diff = label.difficulty
+        expected = getattr(self.source, "expected_song", None)
+        if expected is not None and diff != expected[1]:
+            raise NavigationError(f"歌单要求 {expected[1]}，当前难度 {diff}，重新选歌")
         if diff is not None and diff != want:
             logger.warning("当前难度为 %s，配置为 %s；按画面上的难度演奏", diff, want)
         diff = diff or want
         song, basis = identify_song(self.catalog, label, diff)
+        if expected is not None and song.music_id != expected[0]:
+            raise NavigationError(f"歌单要求 {expected[0]}，当前曲目 {song.music_id}，重新选歌")
         logger.info("曲目：%s（%d，%s，%s）", song.display_title(), song.music_id, diff, basis)
         return song, diff
 
@@ -415,7 +428,11 @@ class Runner:
         lb_short = self._lb_short()
         if self.cfg.loop.use_skip and not (self.cfg.loop.challenge or self.cfg.loop.trial):
             # 先用跳过次数消耗 LB，用完了再演奏（跳过的是当前选中的歌）
-            while not self.stop.is_set() and self.nav.skip_live(lb_short):
+            while not self.stop.is_set():
+                if getattr(self.source, "expected_song", None) is not None:
+                    self._identify()
+                if not self.nav.skip_live(lb_short):
+                    break
                 self.stats.skips += 1
         song, diff = self._identify()
         level = song.level(diff)
@@ -692,7 +709,9 @@ class Runner:
         return result
 
     def _advance(self, first: bool) -> bool:
-        """换到下一局的曲目；换歌失败只记录（下一局的 ensure_band_confirm 会从任意画面恢复，只是这次没换成歌）。"""
+        """指定歌单选曲失败交给外层重试，其他模式可继续打当前曲目。"""
+        from .sources import SongList
+
         self._status("select")
         try:
             more = self.source.advance(self.nav, first)
@@ -705,11 +724,16 @@ class Runner:
             logger.error("换歌失败：%s", e)
             if self._change_failures >= self.cfg.loop.max_failures:
                 logger.error("连续换歌失败 %d 次，停止", self._change_failures)
+                self.stats.reason = "连续换歌失败"
                 return False
+            if isinstance(self.source, SongList):
+                raise
             return True
         self._change_failures = 0
         if not more:
             logger.info("没有要打的曲目了")
+            if self.stats.failures and not self.stats.plays:
+                self.stats.reason = "没有可用谱面"
         return more
 
     def _claim_studio(self) -> None:
@@ -841,7 +865,8 @@ class Runner:
         """挂机：停在乐队确认页等 LB 恢复到每局消耗数（LB 少于它时每局奖励也少；``game.lb_auto`` 时恢复 1 个就打）。
         每次醒来都重新进入乐队确认页：等待期间游戏可能日期变更、回到标题画面重新登录；
         到了定时领取录音室练习、日常的时间也会醒来去领，到了重跑前面任务的时间醒来退出。"""
-        need = 1 if self.cfg.game.lb_auto else self.cfg.game.lb_cost
+        cost = self.cfg.game.lb_cost
+        effective = getattr(self.nav, "effective_lb_cost", lambda want: want)
         last: int | None = -1
         while True:
             self._check_update()
@@ -851,9 +876,11 @@ class Runner:
                 raise NavigationError("已停止")
             self.nav.ensure_band_confirm(self.source.difficulty)
             held, left = self.nav.lb_status()
+            need = 1 if self.cfg.game.lb_auto else effective(cost)
             if held is not None and held >= need:
                 # 顶栏的小字偶尔读错：继续前用弹窗核对（读多了会一开始又说用完，反复点 LIVE START）
                 held, _ = self.nav.lb_status(check=True)
+                need = 1 if self.cfg.game.lb_auto else effective(cost)
             if held is not None and held >= need:
                 logger.info("LB 恢复到 %d 个，继续", held)
                 return
@@ -957,16 +984,30 @@ class Runner:
         except RestartForUpdate:
             logger.info("新版本已下载，暂停挂机换上新版本，换好后自动继续")
             self.stats.restart = True
+            self.stats.reason = "热更新"
         except RerunTasks:
             logger.info("游戏日期变更了，暂停挂机，重跑前面的任务后接着挂机")
             self.stats.rerun = True
+            self.stats.reason = "跨日重跑"
             self._close_source()  # 前面的任务可能用别的选曲方式
         except (ScreenFrozen, ServerMaintenance) as e:
             # 干等画面不会变、维护期间什么都做不了，重试也没用（恢复选曲页的设置同样做不了）
             logger.error("%s，停止", e)
             self.stats.failures += 1
             self.stats.maintenance = isinstance(e, ServerMaintenance)
+            self.stats.reason = "服务器维护" if self.stats.maintenance else "画面冻结"
+            if isinstance(e, GameUpdateRequired):
+                self.stats.reason = "需要更新游戏"
         else:
+            if not self.stats.reason:
+                if self.stop.is_set():
+                    self.stats.reason = "手动停止"
+                elif self.stats.capped:
+                    self.stats.reason = "达到每日上限"
+                elif self.stats.unmatched:
+                    self.stats.reason = "匹配超时"
+                else:
+                    self.stats.reason = "完成"
             self._close_source()
         logger.info("%s", self.stats.summary())
 
@@ -1004,7 +1045,11 @@ class Runner:
         """记下这一局（含选歌、匹配、结算）花的时间，算每日演奏上限用。"""
         if seconds > 0:
             try:
-                self.store.add_play_seconds(self.cfg.device.package, game_day(self.wall_clock()), seconds)
+                end = self.wall_clock()
+                boundary = next_game_day(end) - 86400
+                today = min(seconds, end - boundary)
+                previous = (game_day(boundary - 1), seconds - today) if today < seconds else None
+                self.store.add_play_seconds(self.cfg.device.package, game_day(end), today, previous=previous)
             except OSError as e:
                 logger.warning("记不下演奏时长（每日演奏上限用）：%s", e)
 
@@ -1082,6 +1127,7 @@ class Runner:
             except LbExhausted as e:
                 if not lc.wait_lb:
                     logger.info("%s，结束", e)
+                    self.stats.reason = "资源耗尽"
                     break
                 wait_lb = True
                 continue
@@ -1105,6 +1151,7 @@ class Runner:
                 self.stats.failures += 1
                 if consecutive >= lc.max_failures:
                     logger.error("连续失败 %d 次，停止", consecutive)
+                    self.stats.reason = "连续失败"
                     break
             else:
                 consecutive = 0

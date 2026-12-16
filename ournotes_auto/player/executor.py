@@ -98,6 +98,9 @@ class Executor:
                         stats.aborted = True
                         break
                     sleep_until(due, self.spin_s)
+                    if stop is not None and stop.is_set():
+                        stats.aborted = True
+                        break
                     late_ms = (now() - due) * 1000
                     if hold is not None and hold.is_set():
                         if down:

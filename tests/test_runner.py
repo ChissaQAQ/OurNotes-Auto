@@ -161,6 +161,54 @@ def make(tmp_path, mode="current", **kw):
     return Runner(cfg, nav, FakeSession(**kw), FakeClient(), catalog, store), nav, store
 
 
+@pytest.mark.parametrize("failure", ["timeout", "song", "difficulty", "unknown"])
+def test_song_list_never_spends_on_wrong_song(tmp_path, failure):
+    from types import SimpleNamespace
+
+    from ournotes_auto.sources import SongList
+
+    r, nav, store = make(tmp_path)
+    r.cfg.loop.use_skip = True
+    r.source = SongList([(100034 if failure == "song" else 100008, "expert")])
+    nav.set_song_category = lambda _: None
+    nav.diff = {"difficulty": "hard", "unknown": None}.get(failure, "expert")
+
+    def select(mid):
+        if failure == "timeout":
+            raise TimeoutError
+        return SimpleNamespace(empty=False, locked=False)
+
+    nav.select_song = select
+    stats = r.run()
+    assert not any(c.startswith(("skip:", "start:")) for c in nav.calls)
+    assert not store.history() and stats.failed
+
+
+def test_split_play_at_game_day_boundary(tmp_path):
+    from ournotes_auto.records import game_day, next_game_day
+
+    r, _, store = make(tmp_path)
+    boundary = next_game_day(1759999999)
+    r.wall_clock = lambda: boundary + 10
+    r._count_play(150)
+    assert store.play_seconds(r.cfg.device.package, game_day(boundary - 1)) == 140
+    assert store.play_seconds(r.cfg.device.package, game_day(boundary)) == 10
+
+
+def test_failure_after_play_is_error(tmp_path):
+    r, nav, _ = make(tmp_path)
+    start = nav.start_live
+
+    def fail(*args):
+        if r.stats.plays:
+            raise TimeoutError
+        start(*args)
+
+    nav.start_live = fail
+    stats = r.run()
+    assert stats.plays == 1 and stats.failed
+
+
 def test_runner_plays_and_autotunes(tmp_path):
     runner, nav, store = make(tmp_path)
     stats = runner.run()
@@ -443,6 +491,7 @@ def test_song_change_keeps_failing(tmp_path):
     stats = runner.run()
     # 第一局不换歌；之后连续 3 次换歌失败就停，期间照常打当前曲目
     assert stats.plays == 3 and stats.failures == 0
+    assert stats.failed and stats.reason == "连续换歌失败"
 
 
 def test_random_mode_changes_song_between_plays(tmp_path):
@@ -654,6 +703,13 @@ def idle(tmp_path, statuses, exhausted_at=(2,)):
 
     nav.start_live, nav.lb_status = start_live, lb_status
     return runner, nav, starts, statuses
+
+
+def test_wait_lb_accepts_unlocked_cost(tmp_path):
+    runner, nav, _, statuses = idle(tmp_path, [(3, 60), (3, None)])
+    runner.cfg.game.lb_cost = 5
+    nav.effective_lb_cost = lambda n: min(n, 3)
+    assert runner.run().plays == 3 and not statuses and not runner.stop.waits
 
 
 def test_wait_lb_resumes_same_song(tmp_path):
@@ -1319,6 +1375,7 @@ def test_frozen_screen_stops_at_once(tmp_path, where):
     assert stats.plays == 1 and stats.failures == 1
     assert len(store.history()) == 1
     assert ("close",) not in src.log
+    assert stats.failed and stats.reason == "画面冻结"
     assert [e for e in src.log if e[0] == "advance"] == [("advance", True)]
 
 

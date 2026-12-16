@@ -146,8 +146,8 @@ def test_refresh_and_first_run_keep_retries(tmp_path, sleeps):
 def test_chart_files_keep_retries_when_host_down(tmp_path, sleeps):
     down_file(tmp_path).parent.mkdir(parents=True)
     down_file(tmp_path).touch()
-    c = client(tmp_path, RESET, RESET, response(200, b"{}"))
-    assert c.manifest(1, "expert") == {}  # 谱面是打歌必需的，照常重试
+    c = client(tmp_path, RESET, RESET, response(200, b'{"files":{}}'))
+    assert c.manifest(1, "expert") == {"files": {}}  # 谱面是打歌必需的，照常重试
     assert len(c.http.urls) == 3
 
 
@@ -535,6 +535,31 @@ def test_outdated_manifest(tmp_path, sleeps, caplog):
     cache = cache_with("h", new_total)
     c = client(cache, response(200, jacket_manifest()), response(200, JACKET))
     assert c.jacket(7, ["expert"]) == JACKET and [u.rsplit("/", 2)[-2] for u in c.http.urls] == ["charts", "assets"]
+
+
+def test_bad_response_and_cache_recovery(tmp_path, monkeypatch):
+    monkeypatch.setattr(bdon, "BUNDLE", tmp_path / "empty")
+    c = client(tmp_path, response(200, b"<html>"), response(200, INDEX), response(200, b"[]"))
+    with pytest.raises(ConnectionError):
+        c.index()
+    assert not (tmp_path / "charts.json").exists()
+    assert c.index() == c.index(refresh=True) == [{"musicId": 1}]
+    assert (tmp_path / "charts.json").read_bytes() == INDEX
+    (tmp_path / "charts.json").write_bytes(b'{"charts":false}')
+    assert client(tmp_path, response(200, INDEX)).index() == [{"musicId": 1}]
+
+
+def test_corrupt_assets_and_manifest(tmp_path):
+    notes = b'{"notes":[]}'
+    path = tmp_path / f"assets/{sha(notes)}.json"
+    path.parent.mkdir()
+    path.write_bytes(b"{}")
+    man = tmp_path / "manifests/1_expert.json"
+    man.parent.mkdir()
+    man.write_bytes(b'{"files":[]}')
+    c = client(tmp_path, response(200, chart_manifest(notes)), response(200, notes))
+    assert c.notes_bytes(1, "expert") == notes == path.read_bytes()
+    assert len(c.http.urls) == 2 and not list(tmp_path.rglob("*.tmp"))
 
 
 def test_notes_split_into_parts(tmp_path, sleeps):

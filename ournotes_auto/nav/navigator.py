@@ -45,6 +45,7 @@ import math
 import subprocess
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from concurrent.futures import Future
@@ -352,6 +353,8 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         self.front_window = front_window
         self.press_back = press_back
         self.last_screen = Screen.UNKNOWN
+        self._trace: deque[str] = deque(maxlen=12)
+        self._unknown_shots: dict[str, Path] = {}
         self.prev_screen = Screen.UNKNOWN  # 上一次 look 认出的画面
         self._frame = None
         self._items: list[OcrItem] = []
@@ -493,6 +496,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         else:
             self._failed_like_at = None
         if screen != self.last_screen:
+            self._trace.append(screen.name)
             logger.debug("画面：%s%s", screen, "（认不出文字，按位置猜的）" if guessed else "")
         self.prev_screen, self.last_screen = self.last_screen, screen
         if screen in EVENT_LIVE_SCREENS:
@@ -642,6 +646,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         x, y = round(point[0] * w / DESIGN_W), round(point[1] * h / DESIGN_H)
         logger.debug("点击 %s (%d,%d)", what, x, y)
         self.touch.tap(x, y)
+        self._trace.append(f"({x},{y})")
         self._still_taps += 1
 
     def _button(
@@ -662,6 +667,16 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         frame = self._frame if frame is None else frame
         if frame is None:
             return None
+        signature = None
+        if name == "unknown" and isinstance(frame, np.ndarray):
+            small = cv2.resize(frame, (9, 8), interpolation=cv2.INTER_AREA)
+            gray = small.mean(axis=2) if small.ndim == 3 else small
+            signature = f"{int(gray.mean()) // 16:x}" + np.packbits(gray[:, 1:] > gray[:, :-1]).tobytes().hex()
+            if signature in self._unknown_shots:
+                return self._unknown_shots[signature]
+            if len(self._unknown_shots) >= 8:
+                return None
+            name = f"unknown_{signature}"
         path = Path("debug/nav") / f"{time.strftime('%Y%m%d_%H%M%S')}_{name}.png"
         path.parent.mkdir(parents=True, exist_ok=True)
         # cv2.imwrite 不支持非 ASCII 路径（项目目录可能含中文）
@@ -669,6 +684,8 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         if not ok:
             return None
         path.write_bytes(buf.tobytes())
+        if signature:
+            self._unknown_shots[signature] = path
         return path
 
     def debug_shot(self, name: str) -> Path | None:
@@ -681,7 +698,12 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             return None
 
     def _fail(self, message: str, error: type[NavigationError] = NavigationError) -> NavigationError:
-        path = self.save_debug(self.last_screen.name.lower())
+        logger.debug("导航轨迹 %s", " > ".join([*self._trace, self.last_screen.name]))
+        try:
+            path = self.save_debug(self.last_screen.name.lower())
+        except (OSError, cv2.error) as e:
+            logger.warning("导航截图保存失败：%s", e)
+            path = None
         return error(f"{message}（画面：{self.last_screen}{f'，截图 {path}' if path else ''}）")
 
     def _common_step(self, screen: Screen, items: list[OcrItem]) -> bool:
@@ -1276,8 +1298,10 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                     held = self.set_lb_cost(want)
                 if held == 0:
                     raise LbExhausted("LB 已用完")
-            if want is not None and self._lb_cost != want:
+            if want is not None and self._lb_cost != self.effective_lb_cost(want):
                 self.set_lb_cost(want)
+            if want is not None:
+                want = self.effective_lb_cost(want)
         return want, auto_pick
 
     def _on_lb_recover(
@@ -1478,7 +1502,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                 want = 0 if zero_if_empty and held == 0 else cost
                 if not self._lb_find_top(items, want, pick):
                     continue
-                need = self._lb_top if want is None else want
+                need = self._lb_top if want is None else self.effective_lb_cost(want)
                 if refill and recover_at is None and held is not None and need and held < need and self._can_refill():
                     logger.info("LB 持有 %d 个，少于每局消耗 %d 个，用道具补充", held, need)
                     self.tap(self._button(items, "恢复", BTN_LB_RECOVER, LB_RECOVER_ROI), "恢复")
@@ -1597,12 +1621,22 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
     def _can_refill(self) -> bool:
         return bool(self.cfg.game.lb_refill and self.cfg.game.lb_spends) and not self._refill_out
 
+    def effective_lb_cost(self, want: int) -> int:
+        return want if self._lb_top is None else min(want, self._lb_top)
+
+    @property
+    def refill_remaining(self) -> int:
+        """交给续跑进程的额度。确认后结果未知时也不再补充。"""
+        if self._refill_out:
+            return 0
+        return -1 if self._refill_left is None else self._refill_left
+
     def _refill_if_short(self, want: int) -> int | None:
         """乐队确认页顶栏的 LB 持有数少于 ``want``（或没读到）时打开消耗设置弹窗核对，确实不够就用道具补充
         （``game.lb_auto`` 时顺便按持有数选好消耗）。返回持有数（读不到为 None）。"""
         screen, items = self.look()
         held = lb_bar_held(items) if screen is self._lb_screen else None
-        if held is not None and held >= want:
+        if held is not None and held >= self.effective_lb_cost(want):
             return held
         return self.set_lb_cost(None if self.cfg.game.lb_auto else want, refill=True)
 
@@ -1646,7 +1680,10 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                 screen, items = self.look()
                 chosen = {d.lb: d.chosen for d in lb_drinks(items)}  # 按种类（+1 / +10）对，名字每次 OCR 可能略有不同
                 before, after = lb_preview(items) or (None, None)
-                if screen is not Screen.LB_RECOVER or not self._items_tab():
+                if screen is not Screen.LB_RECOVER:
+                    self._refill_out = True
+                    raise self._fail("选饮料时离开了恢复弹窗，停止补充")
+                if not self._items_tab():
                     problem = "选饮料时画面变了"
                 elif any(chosen.get(d.lb) != d.chosen + n for n, d in zip(plan, drinks) if n):
                     problem = f"选好的饮料数量对不上（{chosen}）"
@@ -1661,7 +1698,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         used = "、".join(f"{d.name}×{n}" for n, d in zip(plan, drinks) if n)
         self.tap(self._button(items, "OK", BTN_LB_RECOVER_OK, LB_RECOVER_OK_ROI), "OK")
         ok_at = time.monotonic()
-        confirmed = aborted = False
+        confirmed = aborted = recovered = False
         tapped: dict[Screen, float] = {}  # 每个弹窗上次点击的时刻（点了 2s 内弹窗还在，多半是正在关闭）
         deadline = ok_at + timeout_s
         while time.monotonic() < deadline:
@@ -1671,8 +1708,14 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             if t - tapped.get(screen, -math.inf) < 2:
                 continue
             if screen is Screen.LB_RECOVER_CONFIRM:
+                if confirmed:
+                    continue  # 已提交，不重复确认
                 amount = lb_recover_amount(items)
                 if amount == gain and not aborted:
+                    # 点击或下一帧都可能超时。先占用额度，核实成功前禁止再补。
+                    self._refill_out = True
+                    if self._refill_left is not None:
+                        self._refill_left -= gain
                     self.tap(self._button(items, "OK", BTN_LB_CONFIRM_OK, LB_CONFIRM_OK_ROI), "确认恢复")
                     confirmed = True
                 else:
@@ -1682,6 +1725,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                     aborted = True
                 tapped[screen] = t
             elif screen is Screen.LB_RECOVERED:
+                recovered = True
                 self.tap(self._button(items, "OK", BTN_LB_RECOVERED_OK, LB_RECOVERED_OK_ROI), "OK")
                 tapped[screen] = t
             elif screen is Screen.LB_RECOVER:
@@ -1694,6 +1738,10 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             elif screen is Screen.LB_SETTING:
                 if not confirmed:
                     self._refill_out = True
+                    return 0
+                current = lb_held(items)
+                if (current is None and not recovered) or (current is not None and current < held + gain):
+                    logger.warning("无法核实道具恢复结果，本次不再补充 LB")
                     return 0
                 return self._refilled_ok(gain, used)
             elif screen is not Screen.UNKNOWN:
@@ -1708,8 +1756,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
     def _refilled_ok(self, gain: int, used: str) -> int:
         self._refilled += gain
         self._lb_empty_at = None
-        if self._refill_left is not None:
-            self._refill_left -= gain
+        self._refill_out = False
         left = "" if self._refill_left is None else f"，还能补 {self._refill_left} 个"
         logger.info("用道具补充了 %d 个 LB（%s），本次共补充 %d 个%s", gain, used, self._refilled, left)
         if self._refill_left is not None and self._refill_left <= 0:

@@ -770,6 +770,22 @@ def test_band_rank_up_after_result():
     assert [s for s, _ in game.taps][:2] == ["band_rank_up", "result_exp"]
 
 
+def test_unknown_debug_is_bounded_and_preserves_error(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    game = FakeGame("band_confirm")
+    nav = make_nav(game, game, game)
+    for n in range(12):
+        frame = np.full((32, 64, 3), 16 * n, dtype=np.uint8)
+        assert nav.save_debug("unknown", frame) == nav.save_debug("unknown", frame)
+    assert len(list((tmp_path / "debug/nav").glob("*unknown*.png"))) == 8
+
+    def full(*args):
+        raise OSError
+
+    nav.save_debug = full
+    assert "原始错误" in str(nav._fail("原始错误"))
+
+
 def test_unknown_ok_popup_is_dismissed():
     """认不出、只有 OK 的弹窗：点 OK 继续，存一张截图。"""
     game = FakeGame("daily_pass_pt")
@@ -1643,6 +1659,34 @@ class RefillGame(LbGame):
             self.state = nxt or here
             return
         super().tap(x, y)
+
+
+@pytest.mark.parametrize("held", [0, 2, 3, 5])
+@pytest.mark.parametrize("small", [24, 0])
+def test_refill_uses_unlocked_cost(monkeypatch, held, small):
+    game = RefillGame(cost=3, held=held, top=3, owned=(small, 5))
+    nav = refill_nav(game, cost=5, trial=True)
+    fake_clock(monkeypatch, nav)
+    nav.start_live("stop")
+    assert nav._refilled == (0 if held >= 3 else 3 - held if small else 10)
+
+
+def test_refill_timeout_keeps_reservation(monkeypatch):
+    game = RefillGame(cost=3, held=0)
+    nav = refill_nav(game, limit=5, trial=True)
+    fake_clock(monkeypatch, nav)
+    grab = game.grab
+
+    def interrupt():
+        if game.state == "lb_recovered":
+            raise TimeoutError
+        return grab()
+
+    game.grab = interrupt
+    with pytest.raises(TimeoutError):
+        nav.start_live()
+    assert nav._refill_left == 2 and not nav._can_refill()
+    assert nav.refill_remaining == 0
 
 
 def refill_nav(game, limit=0, cost=3, trial=False):

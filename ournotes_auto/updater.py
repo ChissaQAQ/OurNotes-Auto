@@ -378,7 +378,10 @@ class System:
         k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         k32.CloseHandle.argtypes = [wintypes.HANDLE]
         k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
-        k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        u32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+        u32.GetWindow.restype = wintypes.HWND
         k32.K32EnumProcesses.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
         u32.GetForegroundWindow.restype = wintypes.HWND
         u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -410,13 +413,20 @@ class System:
                 self.k32.CloseHandle(h)
         return out
 
-    def kill(self, pid: int) -> None:
-        h = self.k32.OpenProcess(0x0001, False, pid)  # PROCESS_TERMINATE
-        if h:
-            try:
-                self.k32.TerminateProcess(h, 1)
-            finally:
-                self.k32.CloseHandle(h)
+    def request_close(self, pid: int) -> None:
+        """仅向指定进程的可见主窗口请求正常关闭，不操作弹窗。"""
+        ctypes, w = self.ctypes, self.wintypes
+
+        @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        def visit(hwnd, _):
+            owner = w.DWORD()
+            self.u32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            if owner.value == pid and self.u32.IsWindowVisible(hwnd) and not self.u32.GetWindow(hwnd, 4):
+                self.u32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+                return False
+            return True
+
+        self.u32.EnumWindows(visit, 0)
 
     def foreground_pid(self) -> int | None:
         hwnd = self.u32.GetForegroundWindow()
@@ -487,6 +497,8 @@ class Updater:
         self.local: dict[str, Any] = {}
         self.status: dict[str, Any] = {}
         self._status_at = 0.0
+        self._wait_manual = False
+        self._reopen = False
 
     def set_status(self, state: str, **extra: Any) -> None:
         changed = state != self.status.get("state")
@@ -509,7 +521,7 @@ class Updater:
         只算 release.json 里记的包内条目：用户把包解压到放着别的程序的目录时（zip 没有顶层文件夹），
         同一个目录下的其他程序不能被当成包里的进程结束。
         """
-        names = set(self.local.get("top") or ()) | release.USER_DIRS
+        names = {name for name in self.local.get("top") or () if name.lower() not in release.USER_DIRS}
         prefixes = [_norm(self.root / name) for name in names]
         runner = _norm(self.root / release.UPDATE_DIR / "runner") + os.sep
         me = os.getpid()
@@ -527,19 +539,20 @@ class Updater:
         exe_n = _norm(exe)
         return {pid for pid, path in self.system.processes() if _norm(path) == exe_n}
 
-    def stop_ui(self, pids: set[int]) -> None:
-        """关掉界面（Agent、演奏进程随之退出），等包里的进程都退出；超时的强制结束。"""
-        logger.info("关闭界面（进程 %s）", sorted(pids))
+    def stop_ui(self, pids: set[int]) -> bool:
+        """只请求关闭核实过路径的界面。未响应就等用户自行退出。"""
+        exe = self.root / self.local["ui_exe"]
+        if self.ui_pids(exe) != pids or self.user_active(pids):
+            return False
+        logger.info("请求正常关闭界面（进程 %s）", sorted(pids))
         for pid in pids:
-            self.system.kill(pid)
+            self.system.request_close(pid)
         deadline = self.clock() + EXIT_WAIT_S
-        while (left := self._under_root()) and self.clock() < deadline:
+        while self.ui_pids(exe) and self.clock() < deadline:
             self.sleep(0.5)
-        for pid, path in left:
-            logger.info("强制结束 %s（%d）", path, pid)
-            self.system.kill(pid)
-        if left:
-            self.sleep(1.0)
+        self._wait_manual = bool(self.ui_pids(exe))
+        self._reopen = not self._wait_manual
+        return self._reopen
 
     def user_active(self, pids: set[int]) -> bool:
         """用户正在操作界面（界面在前台、最近 IDLE_S 秒内有键鼠操作）。"""
@@ -629,10 +642,10 @@ class Updater:
                 # 界面没开时，包里还有别的进程（用户手动运行的命令行等）占着文件，等它们退出
                 if not busy and (tier == "hot" or not self._under_root()) and self.try_apply(stage, manifest, local, tier, set()):
                     return
-            elif autorun_on(self.root, local["ui"]):
+            elif self._wait_manual or autorun_on(self.root, local["ui"]):
                 idle_since = None
                 if self.status.get("state") != "waiting_close":
-                    logger.info("界面开着「启动时自动执行」，等界面关闭后再更新")
+                    logger.info("等界面正常关闭后再更新")
                     self.set_status("waiting_close")
             elif busy or self.user_active(pids):
                 idle_since = None
@@ -656,22 +669,24 @@ class Updater:
         try:
             if release.busy(self.root):  # 拿锁之前 Agent 刚启动了演奏进程
                 return False
+            if ui_pids and not self.stop_ui(ui_pids):
+                return False
+            if tier != "hot" and (self._under_root() or release.busy(self.root)):
+                return False
+            stopped = self._reopen
             self.set_status("applying")
-            if ui_pids:
-                stopped = True
-                self.stop_ui(ui_pids)
             self.apply(stage, manifest, local, tier)
         except RollbackError:
             restored = False
             raise
         finally:
             lock.release()
-            if stopped and restored:  # 更新失败、成功还原了也重新打开
+            if stopped and restored and not self.ui_pids(self.root / local["ui_exe"]):
                 try:
                     logger.info("重新打开界面")
                     self.system.launch(self.root / local["ui_exe"])
                 except OSError as e:
-                    logger.warning("重新打开界面失败：%s", e)
+                    raise UpdateError(f"文件已处理，但重新打开界面失败：{e}") from e
         return True
 
     def apply(self, stage: Path, manifest: dict, local: dict, tier: str) -> None:

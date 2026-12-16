@@ -39,6 +39,7 @@ class WorkerResult:
     stopped: bool  # 是否发出过停止请求
     killed: bool  # 停止请求后没有按时退出、被强制结束
     out_of_memory: bool = False  # 输出里有分配不到内存的报错（见 OOM_MARKS）
+    refill_left: int | None = None  # -1 不限，0 不再补，None 未收到交接
 
 
 def apply_proxy(value: object, environ=None, original: dict[str, str | None] | None = None) -> str:
@@ -134,6 +135,7 @@ def run_worker(
     killed = False
     update_sent = False
     oom = False
+    refill_left = None
     try:
         while True:
             try:
@@ -143,7 +145,13 @@ def run_worker(
             if raw is None:
                 break
             if raw:
-                on_line(raw)
+                if raw.startswith(b"OURNOTES_REFILL="):
+                    try:
+                        refill_left = int(raw.partition(b"=")[2])
+                    except ValueError:
+                        refill_left = None
+                else:
+                    on_line(raw)
                 oom = oom or any(m in raw for m in OOM_MARKS)
             now = time.monotonic()
             if proc.poll() is not None:
@@ -177,7 +185,7 @@ def run_worker(
                 logger.warning("演奏进程 %.0f 秒内没有退出，强制结束", grace_s)
                 proc.kill()
                 killed = True
-        return WorkerResult(proc.wait(), stop_at is not None or finish_at is not None, killed, oom)
+        return WorkerResult(proc.wait(), stop_at is not None or finish_at is not None, killed, oom, refill_left)
     finally:
         if proc.poll() is None:  # on_line / should_stop 出错
             proc.kill()

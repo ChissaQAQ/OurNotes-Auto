@@ -168,7 +168,7 @@
     "opt.LbRefill": "Refill LB with Items When Low",
     "opt.LbRefill.desc": "Before each round, if LB held is less than the per-round cost, goes through the LB \"Settings\" → \"Recovery\" and, only on the \"Item\" tab, uses Boost Drinks to top up just enough for this round (Small Boost Drinks first); never uses Stars or watches ads. Once the drinks run out or the set amount has been refilled, continues as before. Does not refill when LB per round is 0 or \"Keep In-Game Setting\"",
     "opt.LbRefillCount": "Max Refill",
-    "opt.LbRefillCount.count": "Max LB to refill this run (0 = until the drinks run out)",
+    "opt.LbRefillCount.count": "Max LB to refill this run (0 = until the drinks run out). AFK farming keeps the remaining allowance across daily resets and hot updates.",
     "opt.LbRefillCount.count.msg": "Enter 0 or a positive integer",
     "opt.StudioClaim": "Scheduled Claim (Studio Practice)",
     "opt.StudioClaim.desc": "Claims Studio Practice once when AFK farming starts, then returns to the Home screen to claim again every set number of hours (between rounds or while waiting for LB, then comes back and continues AFK farming). Studio Practice accumulates for up to 12 hours; beyond that, efficiency drops to 30%",

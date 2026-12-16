@@ -1139,6 +1139,8 @@ CHILD = r"""
 import json, sys, time
 print(json.dumps({"level": "INFO", "name": "child", "msg": "开始"}), flush=True)
 print("not json", flush=True)
+if "refill" in sys.argv:
+    print("OURNOTES_REFILL=2", flush=True)
 if "wait" in sys.argv:
     line = sys.stdin.readline()
     print(json.dumps({"level": "INFO", "name": "child", "msg": "got " + line.strip()}), flush=True)
@@ -1173,6 +1175,11 @@ def _run(tmp_path, *args, should_stop=lambda: False, **kw):
         **kw,
     )
     return result, [x for x in lines if x is not None]
+
+
+def test_worker_refill_checkpoint_is_not_a_log(tmp_path):
+    result, lines = _run(tmp_path, "0", "refill")
+    assert result.refill_left == 2 and len(lines) == 2
 
 
 def test_run_worker_relays_output(tmp_path):

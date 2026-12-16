@@ -417,10 +417,15 @@ class FakeSystem:
     def __init__(self, procs=()):
         self.procs = list(procs)
         self.killed, self.launched = [], []
+        self.closed = []
         self.foreground, self.idle = None, 1e9
 
     def processes(self):
         return list(self.procs)
+
+    def request_close(self, pid):
+        self.closed.append(pid)
+        self.procs = [p for p in self.procs if p[0] != pid]
 
     def kill(self, pid):
         self.killed.append(pid)
@@ -540,11 +545,24 @@ def test_run_restart_closes_idle_ui(setup):
     up, system, clock = _updater(root, [ui, agent])
     system.foreground, system.idle = 100, 5.0  # 用户正在操作界面
     clock.hooks.append(lambda now: now >= 60 and setattr(system, "idle", 500.0))
+    clock.hooks.append(lambda now: system.closed and now >= 120 and setattr(system, "procs", []))
     assert up.run() == 0
-    assert system.killed == [100, 101]  # Agent 没跟着退出的强制结束
+    assert system.closed == [100] and not system.killed
     assert system.launched == [root / "mxu.exe"]
     assert clock.now >= 60 + updater.IDLE_S
     assert release.read_release(root)["version"] == "v0.2.0" and _status(root)["tier"] == "restart"
+
+
+def test_restart_defers_on_refused_close(setup):
+    root, _, _ = setup(RESTART)
+    ui = (100, str(root / "mxu.exe"))
+    other = (102, str(root / "data/custom.exe"))
+    up, system, clock = _updater(root, [ui, other])
+    system.request_close = system.closed.append
+    clock.hooks.append(lambda now: now > 300 and setattr(system, "procs", [other]))
+    assert up.run() == 0
+    assert system.closed == [100] and not system.killed and not system.launched
+    assert system.procs == [other] and clock.now > 300
 
 
 def test_run_restart_waits_for_close_with_autorun(setup):
