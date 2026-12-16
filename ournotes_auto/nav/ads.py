@@ -441,6 +441,7 @@ class AdsMixin:
                 store.set_ads_pending(package, day, {"jobs": keep, "studio_band": studio_band, "tries": tries, "next": due})
             elif old is not None:
                 store.set_ads_pending(package, day, None)
+            self._ads_backoff = None, 0
         except OSError as e:
             logger.warning("没要到广告的项目没记下来（%s），之后不会自己再试", e)
 
@@ -449,7 +450,16 @@ class AdsMixin:
         store = self._chore_store
         if store is None or self.front_window is None or self.press_back is None:
             return None
-        entry = store.ads_pending(self.cfg.device.package, game_day(now))
+        day = game_day(now)
+        failed_day, retry_at = getattr(self, "_ads_backoff", (None, 0))
+        if failed_day == day and now < retry_at:
+            return {"next": retry_at, "jobs": []}
+        try:
+            entry = store.ads_pending(self.cfg.device.package, day)
+        except OSError as e:
+            self._ads_backoff = day, now + AD_LATER_GAPS_S[0]
+            logger.warning("看广告：读不了重试记录（%s），稍后再试", e)
+            return None
         if entry is None:
             return None
         entry["jobs"] = [j for j in AD_JOBS if j in entry["jobs"]]
@@ -480,8 +490,10 @@ class AdsMixin:
                 self.cfg.device.package, game_day(now), {**entry, "tries": tries, "next": now + gap}
             )
         except OSError as e:  # 记不了就不试：不然每次都会马上又试
+            self._ads_backoff = game_day(now), now + gap
             logger.warning("看广告：再试的时间没记下来（%s），这次不试", e)
             return []
+        self._ads_backoff = None, 0
         logger.info("看广告：之前没要到广告的项目再试一遍（%s）", names)
         self.leave_ad()
         failed = self.run_ads(jobs, studio_band=band, waits=(), now=now)

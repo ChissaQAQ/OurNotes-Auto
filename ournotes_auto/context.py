@@ -196,7 +196,7 @@ def open_context(
     with open_device(cfg) as (source, touch):
         from .device import adb
 
-        store = RecordStore(data_dir)
+        store = RecordStore(data_dir, instance=cfg.device.instance)
         nav = GameNavigator(
             cfg,
             source,

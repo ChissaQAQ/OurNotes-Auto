@@ -79,7 +79,7 @@
 在 [Issues](https://github.com/ChissaQAQ/OurNotes-Auto/issues) 提交，建議附上：
 
 - 發生了什麼、你期望怎樣，以及大概的時間（日誌依時間找）
-- 日誌 `data/ournotes.log`。每次執行的開頭記錄了本工具版本、系統、CPU，連線時記錄了模擬器版本、實例的 CPU / 記憶體 / 幀率、解析度、觸控方式和遊戲版本，**不用另外寫裝置資訊**。圖形介面再附上 `data/agent.log`。檔案太大時，從出問題那次執行開頭的「OurNotes-Auto 版本號（…）」一行截到出問題之後即可
+- 在整包目錄的 PowerShell 執行 `./python/python.exe -m ournotes_auto export-logs`，檢查後附上 `data` 內的診斷壓縮檔。請另附模擬器版本與解析度。原始日誌或 `debug` 目錄可能含推送密鑰與帳號，請勿公開。
 - 日誌裡提到的截圖（報錯時會寫「截图 debug/nav/….png」）
 - 打歌的問題：曲名、難度，最好有結算頁截圖
 - 日誌和截圖裡可能有玩家暱稱、好友邀請碼，傳送前可以先打上馬賽克

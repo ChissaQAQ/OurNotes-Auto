@@ -14,8 +14,9 @@ import json
 import logging
 import secrets
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, fields
+from functools import wraps
 from pathlib import Path
 from statistics import mean
 
@@ -173,21 +174,49 @@ def next_game_day(now: float) -> float:
     return ((now + GAME_DAY_SHIFT_S) // 86400 + 1) * 86400 - GAME_DAY_SHIFT_S
 
 
+@contextmanager
+def state_lock(data: Path):
+    """锁文件独立于被原子替换的 state.json，覆盖整个读改写过程。"""
+    with release.FileLock(data / ".locks" / "state.lock") as lock:
+        for _ in range(100):
+            if lock.acquire():
+                yield
+                return
+            time.sleep(0.025)
+        raise TimeoutError("无法锁定 state.json，已取消写入")
+
+
+def _locked(method):
+    @wraps(method)
+    def update(self, *args, **kwargs):
+        with self._state_lock():
+            return method(self, *args, **kwargs)
+
+    return update
+
+
 class RecordStore:
-    def __init__(self, data_dir: str | Path = "data"):
+    def __init__(self, data_dir: str | Path = "data", *, instance: int = 0):
+        self.instance = instance
         self.dir = Path(data_dir)
         self.records_path = self.dir / "records.jsonl"
         self.arena_path = self.dir / "arena.jsonl"
         self.chores_path = self.dir / "chores.jsonl"
         self.state_path = self.dir / "state.json"
 
+    def _state_lock(self):
+        return state_lock(self.dir)
+
     def _load_state(self) -> dict:
-        if self.state_path.exists():
-            try:
-                return json.loads(self.state_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                logger.warning("state.json 损坏，已重置")
-        return {}
+        try:
+            state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except ValueError as e:
+            raise OSError("state.json 解析失败，保留原文件") from e
+        if not isinstance(state, dict):
+            raise OSError("state.json 格式错误，保留原文件")
+        return state
 
     def _save_state(self, state: dict) -> None:
         release.write_text(self.state_path, json.dumps(state, ensure_ascii=False, indent=2))
@@ -196,6 +225,7 @@ class RecordStore:
     def learned_offset_ms(self) -> float:
         return float(self._load_state().get("learned_offset_ms", 0.0))
 
+    @_locked
     def set_learned_offset(self, value: float) -> None:
         state = self._load_state()
         state["learned_offset_ms"] = round(value, 2)
@@ -212,6 +242,7 @@ class RecordStore:
         """``{"<musicId>_<难度>": {"offset_ms", "note_speed", "residuals", "updates"}}``。"""
         return dict(self._load_state().get("chart_offsets", {}))
 
+    @_locked
     def clear_chart_offsets(self) -> int:
         """清除所有谱面的 offset（全局学习值不变），返回清掉了几张不为 0 的。"""
         state = self._load_state()
@@ -222,12 +253,15 @@ class RecordStore:
 
     def ap_done(self, package: str, difficulty: str) -> dict | None:
         """上次确认这个服的这个难度没有要补的歌时记下的 ``{"time", "catalog"}``（见 :class:`~ournotes_auto.sources.ApDoneCache`）。"""
-        return self._load_state().get("ap_done", {}).get(package, {}).get(difficulty)
+        state = self._load_state()
+        return state.get("ap_done", {}).get(self._ap_key(state, package), {}).get(difficulty)
 
+    @_locked
     def set_ap_done(self, package: str, difficulty: str, entry: dict | None) -> None:
         """记下（``entry`` 为 None 时删掉）这个服的这个难度没有要补的歌。"""
         state = self._load_state()
         done = state.setdefault("ap_done", {})
+        package = self._ap_key(state, package)
         if entry is not None:
             done.setdefault(package, {})[difficulty] = entry
         elif done.get(package, {}).pop(difficulty, None) is None:
@@ -236,37 +270,57 @@ class RecordStore:
 
     def ap_give_up(self, package: str) -> dict[str, dict]:
         """这个服 AP 时反复失败、暂时不再打的谱面：``{"<musicId>_<难度>": {"time"}}``。"""
-        return dict(self._load_state().get("ap_give_up", {}).get(package, {}))
+        state = self._load_state()
+        return dict(state.get("ap_give_up", {}).get(self._ap_key(state, package), {}))
 
+    @_locked
     def set_ap_give_up(self, package: str, key: str, entry: dict | None) -> None:
         """记下（``entry`` 为 None 时删掉）这个服的这张谱面 AP 时反复失败。"""
         state = self._load_state()
         given = state.setdefault("ap_give_up", {})
+        package = self._ap_key(state, package)
         if entry is not None:
             given.setdefault(package, {})[key] = entry
         elif given.get(package, {}).pop(key, None) is None:
             return
         self._save_state(state)
 
-    def clear_ap_done(self) -> int:
+    @_locked
+    def clear_ap_done(self, package: str | None = None) -> int:
         """清除所有「没有要补的歌」「反复失败暂时不打」的记录（切换账号后、手动刷新时），返回清掉了几条。"""
         state = self._load_state()
-        count = sum(len(v) for v in state.pop("ap_done", {}).values())
-        count += sum(len(v) for v in state.pop("ap_give_up", {}).values())
+        count = 0
+        for key in ("ap_done", "ap_give_up"):
+            if package is None:
+                count += sum(len(v) for v in state.pop(key, {}).values())
+            else:
+                count += len(state.get(key, {}).pop(self._ap_key(state, package), {}))
         if count:
             self._save_state(state)
         return count
 
     def account(self, package: str) -> str:
         """这个服上次用「切换账号」切到的账号（:func:`~ournotes_auto.nav.screens.account_key` 之后），没切过为空。"""
-        return self._load_state().get("account", {}).get(package, "")
+        return self._load_state().get("account", {}).get(self._slot(package), "")
 
+    def _slot(self, package: str) -> str:
+        return f"{package}@{self.instance}" if self.instance else package
+
+    def _identity(self, state: dict, package: str) -> str:
+        return state.get("account", {}).get(self._slot(package)) or (f"@{self.instance}" if self.instance else "")
+
+    def _ap_key(self, state: dict, package: str) -> str:
+        return self._player(state, package) if self._identity(state, package) else package
+
+    @_locked
     def set_account(self, package: str, account: str) -> None:
+        package = self._slot(package)
         state = self._load_state()
         if state.setdefault("account", {}).get(package) != account:
             state["account"][package] = account
             self._save_state(state)
 
+    @_locked
     def habit_key(self, package: str) -> str:
         """自然操作的操作习惯种子（见 :class:`~ournotes_auto.humanize.Humanizer`）：这台电脑第一次用时随机生成后不变，
         再按服和当前账号（:meth:`account`）区分。"""
@@ -275,32 +329,39 @@ class RecordStore:
         if not isinstance(key, str) or not key:
             key = state["habit_key"] = secrets.token_hex(8)
             self._save_state(state)
-        return f"{key}:{package}:{state.get('account', {}).get(package, '')}"
+        return f"{key}:{self._player(state, package)}"
 
-    @staticmethod
-    def _player(state: dict, package: str) -> str:
-        return f"{package}:{state.get('account', {}).get(package, '')}"
+    def _player(self, state: dict, package: str) -> str:
+        return f"{package}:{self._identity(state, package)}"
 
     def play_seconds(self, package: str, day: str) -> float:
         """这个服的当前账号在游戏日 ``day``（:func:`game_day`）累计的演奏时长（秒，见 ``loop.daily_hours``）。"""
         state = self._load_state()
         entry = state.get("play_time", {}).get(self._player(state, package))
+        if isinstance(entry, dict) and entry.get("day") != day:
+            entry = entry.get("previous")
         if not isinstance(entry, dict) or entry.get("day") != day:
             return 0.0
         return float(entry.get("seconds", 0.0))
 
-    def add_play_seconds(self, package: str, day: str, seconds: float) -> float:
-        """记下演奏时长，返回这一天累计的秒数。只留最近一个游戏日的。"""
+    @_locked
+    def add_play_seconds(self, package: str, day: str, seconds: float, *, previous: tuple[str, float] | None = None) -> float:
+        """只保留最近两天，跨日的一局在同一次写入内结算。"""
         state = self._load_state()
         times = state.setdefault("play_time", {})
         who = self._player(state, package)
-        entry = times.get(who)
-        if not isinstance(entry, dict) or entry.get("day") != day:
-            entry = {"day": day, "seconds": 0.0}
-        entry["seconds"] = round(float(entry.get("seconds", 0.0)) + seconds, 1)
-        times[who] = entry
+        entry = times.get(who, {})
+        totals = {e["day"]: float(e["seconds"]) for e in (entry, entry.get("previous")) if e and "day" in e}
+        if previous:
+            old, duration = previous
+            totals[old] = round(totals.get(old, 0.0) + duration, 1)
+        totals[day] = round(totals.get(day, 0.0) + seconds, 1)
+        days = sorted(totals, reverse=True)
+        times[who] = {"day": days[0], "seconds": totals[days[0]]}
+        if len(days) > 1:
+            times[who]["previous"] = {"day": days[1], "seconds": totals[days[1]]}
         self._save_state(state)
-        return entry["seconds"]
+        return totals[day]
 
     def ads_pending(self, package: str, day: str) -> dict | None:
         """这个服的当前账号在游戏日 ``day`` 还没要到广告的「看广告」项目（游戏说广告获取失败，见 nav/ads.py）：
@@ -320,6 +381,7 @@ class RecordStore:
             return None
         return {"jobs": list(jobs), "studio_band": str(entry.get("studio_band", "")), "tries": tries, "next": due}
 
+    @_locked
     def set_ads_pending(self, package: str, day: str, entry: dict | None) -> None:
         """记下（``entry`` 为 None 时删掉）这个服的当前账号在游戏日 ``day`` 还没要到广告的项目，见 :meth:`ads_pending`。"""
         state = self._load_state()
@@ -338,15 +400,16 @@ class RecordStore:
         没记过为 None。"""
         state = self._load_state()
         used = state.get("lb_all_used", {}).get(package)
-        return used.get(state.get("account", {}).get(package, "")) if isinstance(used, dict) else None
+        return used.get(self._identity(state, package)) if isinstance(used, dict) else None
 
     def lb_all_uses(self, package: str, day: str) -> int:
         """这个服的当前账号在游戏日 ``day`` 用了几次「全部消耗」。"""
         state = self._load_state()
         uses = state.get("lb_all_uses", {}).get(package)
-        got = uses.get(state.get("account", {}).get(package, "")) if isinstance(uses, dict) else None
+        got = uses.get(self._identity(state, package)) if isinstance(uses, dict) else None
         return got[1] if isinstance(got, list) and len(got) == 2 and got[0] == day else 0
 
+    @_locked
     def add_lb_all_use(self, package: str, day: str) -> int:
         """记下这个服的当前账号在游戏日 ``day`` 又用了一次「全部消耗」，返回当天一共用了几次。"""
         n = self.lb_all_uses(package, day) + 1
@@ -354,14 +417,15 @@ class RecordStore:
         uses = state.setdefault("lb_all_uses", {})
         if not isinstance(uses.get(package), dict):
             uses[package] = {}
-        uses[package][state.get("account", {}).get(package, "")] = [day, n]
+        uses[package][self._identity(state, package)] = [day, n]
         self._save_state(state)
         return n
 
+    @_locked
     def set_lb_all_used(self, package: str, day: str | None) -> None:
         """记下（``day`` 为 None 时删掉）这个服的当前账号在游戏日 ``day`` 用完了当天「全部消耗」的次数。"""
         state = self._load_state()
-        account = state.get("account", {}).get(package, "")
+        account = self._identity(state, package)
         used = state.setdefault("lb_all_used", {})
         if not isinstance(used.get(package), dict):
             used[package] = {}  # 开发版里曾经不分账号
@@ -398,6 +462,7 @@ class RecordStore:
         """最近做成的 ``limit`` 项日常（None 为全部），从旧到新。"""
         return _load(self.chores_path, parse_chore, limit)
 
+    @_locked
     def autotune(self, result: PlayResult, cfg: AutoTuneConfig, note_speed: float = 5.0, label: str = "") -> float:
         """记录结果并按 FAST/SLOW 更新学到的 offset（全局或这张谱面的），返回修正量。"""
         self.append(result)

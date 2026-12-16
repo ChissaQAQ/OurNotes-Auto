@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
 PARAM_NODE = "OurNotesParam"  # 界面选项都覆盖到这个节点的 attach 上（和 params.PARAM_NODE 一致）
 UPDATE = UpdateCheck(ROOT)
-SECRET_KEYS = ("notify_target",)  # 等于密码的选项（推送地址），日志里不记
+SECRET_KEYS = ("notify_target", "account")
 PROXY_PASSWORD = re.compile(r"(?<=:)[^:@/]*(?=@)")  # 代理地址 user:pass@host:port 里的密码，日志里不记
 IDLE_TASKS = ("idle", "arena_idle", "trial_idle")  # 挂机（和 params.IDLE_TASKS 一致）：开着「每天重跑前面的任务」时日期变更后退出（EXIT_RERUN）
 RERUN_KEY = "rerun_daily"  # 「每天重跑前面的任务」开关（attach 里的键）
@@ -79,12 +79,14 @@ class RunHistory:
         self.tasks: list[tuple[str, dict[str, Any]]] = []
         self.since = 0.0  # 这些任务（最近一轮）开始运行的时刻（Unix 秒），挂机按它算哪天该重跑
         self._last_end = float("-inf")  # 上一个任务结束的时刻
+        self.switch_failed = False
 
     def begin(self, task: str, attach: Mapping[str, Any]) -> None:
         """一个任务开始：离上一个任务结束太久就是新的一次运行，之前的不算。"""
         now = self.clock()
         if now - self._last_end > RUN_GAP_S:
             self.tasks.clear()
+            self.switch_failed = False
         if not self.tasks:
             self.since = now
         if task not in NO_RERUN:
@@ -130,6 +132,13 @@ class OurNotesRun(CustomAction):
             logger.debug("网络代理：%s", _hide_password(proxy))
         UPDATE.start(check=_flag(attach, "check_update", True), auto=_flag(attach, "auto_update", True))
         HISTORY.begin(task, attach)
+        if task == "switch_account":
+            HISTORY.switch_failed = True  # 包括子进程未能启动的情况
+        elif HISTORY.switch_failed and task not in ("quit", "records", "notify_test"):
+            logger.error("上次切换账号未成功，跳过 %s，等待下一次切换账号", task)
+            HISTORY.end(stopped=False)
+            UPDATE.report()
+            return False
         payload: dict[str, Any] = {"task": task, "attach": attach, "controller": _controller_info(context)}
         if task in IDLE_TASKS and HISTORY.tasks:
             payload["rerun_since"] = HISTORY.since  # 演奏进程看开关决定重不重跑
@@ -148,12 +157,19 @@ class OurNotesRun(CustomAction):
             if task not in IDLE_TASKS or result.returncode != EXIT_RERUN or result.stopped or stopping():
                 break
             # 挂机在游戏日期变更后退出了：按顺序重跑前面的任务，再用同样的参数接着挂机
-            _rerun(context, stopping)
+            if not _rerun(context, stopping):
+                if stopping():
+                    logger.info("已停止")
+                HISTORY.end(stopped=stopping(), last=True)
+                UPDATE.report()
+                return False
             if stopping():
                 break
             payload["rerun_since"] = HISTORY.since
             payload["continues"] = True
         stopped = result.stopped or stopping()
+        if task == "switch_account":
+            HISTORY.switch_failed = stopped or result.returncode != 0
         HISTORY.end(stopped, last=_reruns(task, attach))
         if stopped:
             logger.info("已停止")
@@ -163,17 +179,17 @@ class OurNotesRun(CustomAction):
         return result.returncode == 0
 
 
-def _work(payload: Mapping[str, Any], stopping: Callable[[], bool]) -> WorkerResult | None:
+def _work(payload: dict[str, Any], stopping: Callable[[], bool]) -> WorkerResult | None:
     """运行一个演奏进程；挂机为热更新退出时等换上新代码，用同样的参数重新启动。正在更新、启动不了时返回 None。"""
-    cmd = [sys.executable, "-m", "ournotes_auto", "agent-run", json.dumps(payload, ensure_ascii=False, default=str)]
+    cmd = [sys.executable, "-m", "ournotes_auto", "agent-run"]
     shown = json.dumps({**payload, "attach": _masked(payload["attach"])}, ensure_ascii=False, default=str)
-    logger.debug("启动演奏进程：%s", [*cmd[:-1], shown])
+    logger.debug("启动演奏进程：%s", [*cmd, shown])
     finish = payload["task"] in RUN_TASKS and _flag(payload["attach"], FINISH_KEY, False)
     while True:
         try:
             with UPDATE.busy():
                 result = run_worker(
-                    cmd,
+                    [*cmd, json.dumps(payload, ensure_ascii=False, default=str)],
                     cwd=ROOT,
                     should_stop=stopping,
                     should_update=UPDATE.hot_ready,
@@ -182,6 +198,16 @@ def _work(payload: Mapping[str, Any], stopping: Callable[[], bool]) -> WorkerRes
         except UpdateBusyError as e:
             logger.error("%s", e)
             return None
+        if result.returncode in (EXIT_UPDATE, EXIT_RERUN) and _flag(payload["attach"], "lb_refill", False):
+            # 只更新当前挂机副本。0 在配置里表示无限，额度耗尽或未收到交接时直接关闭。
+            left = result.refill_left
+            limit = int(payload["attach"].get("lb_refill_count") or 0)
+            if left is None or left == 0 or left < -1 or (limit and not 0 < left <= limit):
+                payload["attach"] = dict(payload["attach"], lb_refill=False)
+                if left != 0:
+                    logger.warning("补充额度交接异常，续跑时关闭道具补充")
+            elif left > 0:
+                payload["attach"] = dict(payload["attach"], lb_refill_count=left)
         if result.returncode != EXIT_UPDATE or result.stopped or stopping():
             return result
         # 挂机为热更新在安全的时机退出了：等换上新代码，用同样的参数重新启动
@@ -190,17 +216,30 @@ def _work(payload: Mapping[str, Any], stopping: Callable[[], bool]) -> WorkerRes
             return result
 
 
-def _rerun(context: Context, stopping: Callable[[], bool]) -> None:
+def _rerun(context: Context, stopping: Callable[[], bool]) -> bool:
     """按顺序重跑这次运行里挂机前面的任务（选项同当时，出错了接着跑下一个），手动停止时不再跑。"""
     tasks = list(HISTORY.tasks)
     HISTORY.since = HISTORY.clock()
     for i, (task, attach) in enumerate(tasks, 1):
         if stopping():
-            return
+            return False
+        if task == "switch_account":
+            HISTORY.switch_failed = True
+        elif HISTORY.switch_failed:
+            logger.error("切换账号未成功，跳过 %s", task)
+            continue
         logger.info("重跑挂机前面的任务（%d/%d）", i, len(tasks))
         result = _work({"task": task, "attach": attach, "controller": _controller_info(context), "continues": True}, stopping)
         if result is not None and not result.stopped and not stopping():
             _report_exit(result)
+            if task == "switch_account":
+                HISTORY.switch_failed = result.returncode != 0
+        if result is not None and result.stopped:
+            return False
+    if HISTORY.switch_failed:
+        logger.error("无法确认最后一个账号，停止挂机")
+        return False
+    return True
 
 
 def _report_exit(result: WorkerResult) -> None:

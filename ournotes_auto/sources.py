@@ -481,16 +481,20 @@ class SongList(_Source):
         self.entries = list(entries)
         self.difficulty = self.entries[0][1]
         self._index = -1
+        self.expected_song: tuple[int, str] | None = None
         self._touched = False
         self._category: str | None = None
         self.missing: set[int] = set()  # 未解锁或列表里找不到
         self.unplayable: set[tuple[int, str]] = set()
 
     def advance(self, nav: Navigator, first: bool) -> bool:
+        self.expected_song = None
         if not self._touched:
-            self._touched = True
-            self._category = nav.set_song_category(LIST_CATEGORY)
+            category = nav.set_song_category(LIST_CATEGORY)
+            if self._category is None:
+                self._category = category
             nav.clear_status_filter()
+            self._touched = True
         for _ in range(len(self.entries)):
             self._index = (self._index + 1) % len(self.entries)
             mid, diff = self.entries[self._index]
@@ -502,6 +506,7 @@ class SongList(_Source):
                 self.missing.add(mid)
                 continue
             self.difficulty = diff
+            self.expected_song = mid, diff
             return True
         logger.warning("歌单里没有能打的歌了")
         return False

@@ -79,17 +79,17 @@ class AccountMixin:
         reopen_at: float | None = None  # 用户中心点不开、关掉菜单后，到这个时刻再打开
         while True:
             if time.monotonic() > deadline:
-                raise self._fail(f"{timeout_s:.0f}s 内没能切换到账号 {name}")
+                raise self._fail(f"{timeout_s:.0f}s 内没能切换到账号")
             screen, items = self.look()
             now = time.monotonic()
             if login_at is not None:
                 if welcome := find(items, "欢迎回来"):
                     if not match_rows([welcome], name):
-                        raise self._fail(f"登录的账号不对：{welcome.text}")
-                    logger.info("已切换到账号 %s", name)
+                        raise self._fail("登录的账号不对")
+                    logger.info("已切换到目标账号")
                     return
                 if screen is Screen.TITLE and title_startable(items):
-                    logger.info("已切换到账号 %s", name)  # 没赶上顶部的提示
+                    logger.info("已切换到目标账号")  # 没赶上顶部的提示
                     return
             elif reopen_at is not None and find(items, "欢迎回来"):
                 reopen_at = None  # 自动登录好了，不用再等
@@ -134,7 +134,7 @@ class AccountMixin:
                     rows = tuple(it.text for it in login_rows(items))
                     if rows and not match_rows(login_rows(items), name):  # 没有行时列表还在展开
                         if rows == seen_rows or drags >= MAX_LIST_DRAGS:
-                            raise self._fail(f"登录记录里没有账号 {name}（请先在游戏里手动登录一次这个账号）")
+                            raise self._fail("登录记录里没有目标账号（请先在游戏里手动登录一次这个账号）")
                         seen_rows = rows
                         drags += 1
                         s = sdk_scale(items)
@@ -167,7 +167,7 @@ class AccountMixin:
             return False
         matches = match_rows(rows, name)
         if len(matches) > 1:
-            raise self._fail(f"登录记录里有 {len(matches)} 个账号名包含 {name}，请写得更完整些")
+            raise self._fail(f"登录记录里有 {len(matches)} 个账号名符合条件，请写得更完整些")
         if matches:
             self.tap(center(matches[0]), "选择账号")
         return False

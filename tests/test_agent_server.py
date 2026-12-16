@@ -285,6 +285,37 @@ assert run("start", OK)[0] and run("daily", OK)[0] and run("records", OK)[0]
 '''
 
 
+def test_switch_failure_blocks_current_segment_and_idle():
+    check(RERUN + '''
+attaches["switch_account"] = {"account":"A"}
+assert not run("switch_account", FAIL)[0]
+assert not run("daily")[0]
+assert run("switch_account", OK)[0]
+assert run("daily", OK)[0]
+assert not run("idle", RERUN, OK, OK, FAIL, OK, OK, RERUN, OK, OK, OK, OK, FAIL)[0]
+assert [p["task"] for p in seen[-12:]] == ["idle","start","daily","switch_account","switch_account","daily",
+    "idle","start","daily","switch_account","daily","switch_account"]
+assert not server.HISTORY.tasks
+''')
+
+
+def test_refill_budget_continues():
+    check(RERUN + '''
+attaches["idle"].update(lb_refill=True, lb_refill_count=5)
+assert run("idle", WorkerResult(EXIT_UPDATE, False, False, refill_left=2),
+           WorkerResult(EXIT_RERUN, False, False, refill_left=0), OK, OK, OK)[0]
+assert seen[-4]["attach"]["lb_refill_count"] == 2
+assert seen[-1]["attach"]["lb_refill"] is False
+assert attaches["idle"]["lb_refill_count"] == 5
+for missing in (UPDATED, WorkerResult(EXIT_UPDATE, False, False, refill_left=6)):
+    assert run("idle", missing, OK)[0]
+    assert seen[-1]["attach"]["lb_refill"] is False
+attaches["idle"]["lb_refill_count"] = 0
+assert run("idle", WorkerResult(EXIT_UPDATE, False, False, refill_left=-1), OK)[0]
+assert seen[-1]["attach"]["lb_refill"] and seen[-1]["attach"]["lb_refill_count"] == 0
+''')
+
+
 def test_idle_reruns_earlier_tasks():
     """挂机在日期变更后退出（EXIT_RERUN）：按顺序、用当时的选项重跑前面的任务（不打歌的不跑，出错了接着跑下一个），
     再用同样的选项重新启动挂机，按重跑开始的时刻算下次；手动停止后结束、清空记录。"""

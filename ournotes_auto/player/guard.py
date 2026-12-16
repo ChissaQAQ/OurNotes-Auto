@@ -103,6 +103,37 @@ class Hidden:
     held: bool = True  # 这段时间暂停了触控（之前误报过就照常触控）
 
 
+class _GuardStop:
+    """执行器直接检查外部停止和截图心跳，不依赖截图线程转发。"""
+
+    def __init__(self, guard: PlayGuard, stop: threading.Event | None):
+        self.guard = guard
+        self.stop = stop
+
+    def is_set(self) -> bool:
+        g = self.guard
+        if (self.stop is not None and self.stop.is_set()) or g.abort.is_set():
+            return True
+        elapsed = now() - g.last_frame
+        if elapsed > g.lost_s + g.interval_s:
+            g.hold.set()
+        if elapsed > g.abort_s + g.interval_s:
+            logger.error("演奏截图已中断 %.1fs，停止触控", elapsed)
+            g.lost = True
+            g.abort.set()
+            return True
+        return False
+
+    def wait(self, timeout: float | None = None) -> bool:
+        deadline = float("inf") if timeout is None else now() + timeout
+        while not self.is_set():
+            left = deadline - now()
+            if left <= 0:
+                return False
+            self.guard.abort.wait(min(0.01, left))
+        return True
+
+
 class PlayGuard:
     MAX_HIDDEN = 5  # 只记前几段（每段带一张截图）
 
@@ -139,19 +170,20 @@ class PlayGuard:
     def visible(self, frame: np.ndarray) -> bool:
         return pause_visible(frame, self.template)
 
-    def start(self, stop: threading.Event | None = None) -> threading.Event:
+    def start(self, stop: threading.Event | None = None) -> _GuardStop:
         """开始检查，返回交给执行器的停止信号（``stop`` 置位时同样会置位）。"""
+        self.last_frame = now()
         self._thread = threading.Thread(target=self._loop, args=(stop,), name="play-guard", daemon=True)
         self._thread.start()
-        return self.abort
+        return _GuardStop(self, stop)
 
     def stop(self) -> None:
         self._done.set()
         if self._thread is not None:
-            self._thread.join()
+            self._thread.join(timeout=0.25)
 
     def _loop(self, stop: threading.Event | None) -> None:
-        checking = True
+        capture_error = False
         seen = now()
         first_lost = None  # 这次看不到后的第一帧：(匹配度, 画面)
         away = False  # 已经连续 lost_s 秒看不到（记了一段 Hidden）
@@ -163,19 +195,24 @@ class PlayGuard:
             if stop is not None and stop.is_set():
                 self.abort.set()
                 return
-            if not checking:
-                continue  # 截图出了问题，只转发 stop
             try:
                 frame, _ = self.source.grab()
+                if self._done.is_set() or self.abort.is_set():
+                    return
                 score = pause_score(frame, self.template)
                 ok = score >= MATCH_THRESHOLD
                 # 只在认得出演奏画面时看生命值（别的画面上那个位置是什么都有可能）
                 fill = life_fill(frame) if ok and self.life_zero_s > 0 else None
-            except Exception as e:  # noqa: BLE001 - 检查失败不能影响演奏
-                logger.warning("演奏画面检查失败，不再检查：%s", e)
-                checking = False
+            except Exception as e:  # noqa: BLE001 - 短暂失败时继续检查
+                if not capture_error:
+                    logger.warning("演奏画面检查失败，等待截图恢复：%s", e)
+                capture_error = True
+                self.hold.set()
                 continue
-            t = now()
+            t = self.last_frame = now()
+            capture_error = False
+            if not away and (ok or not self.armed):
+                self.hold.clear()
             if ok:
                 if away:
                     logger.warning("又看到了演奏画面（%.1fs 没看到），接着打；这一局之后看不到也照常触控", t - seen)

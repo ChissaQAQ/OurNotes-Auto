@@ -72,7 +72,10 @@ def _log_environment(argv: list[str]) -> None:
 
 
 def _masked(argv: list[str]) -> list[str]:
-    return [SECRET_SETTING.sub(r"\1***", a) for a in argv]
+    masked = [SECRET_SETTING.sub(r"\1***", a) for a in argv]
+    if "switch-account" in masked:
+        masked[masked.index("switch-account") + 1:] = ["***"]
+    return masked
 
 
 # ---------------------------------------------------------------- 谱面
@@ -147,6 +150,13 @@ def cmd_charts_prefetch(cfg: Config, args) -> int:
 
 
 # ---------------------------------------------------------------- 记录
+
+
+def cmd_export_logs(cfg: Config, args) -> int:
+    from .logfile import export_logs
+
+    print(f"已导出本地诊断摘要，请检查后再分享：{export_logs(Path('data'))}")
+    return 0
 
 
 def cmd_records(cfg: Config, args) -> int:
@@ -320,6 +330,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-d", "--difficulty", choices=("easy", "normal", "hard", "expert"))
     sp.set_defaults(func=cmd_charts_prefetch)
 
+    sp = sub.add_parser("export-logs", help="导出反馈用的脱敏诊断摘要，不含截图及原始日志")
+    sp.set_defaults(func=cmd_export_logs)
     sp = sub.add_parser("records", help="汇总本地演奏记录（data/records.jsonl）")
     sp.add_argument("--recent", type=int, default=10, help="列出最近几局（默认 10）")
     sp.add_argument("--not-ap", type=int, default=10, help="「还没 AP」「按谱面修正的 offset」最多列几张（默认 10）")

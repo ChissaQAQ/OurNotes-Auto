@@ -1264,6 +1264,25 @@ def test_ad_failed_while_stopping(clock):
     assert game.watched == 0 and game.plan == []
 
 
+def test_retry_ads_disk_full(clock, tmp_path, monkeypatch):
+    store = RecordStore(tmp_path)
+    game = AdGame(clock, plan=[FAIL])
+    nav = ad_nav(game, clock, chores=store)
+    nav.run_ads(["lb"], waits=())
+    now = pending(store, clock)["next"]
+    writes = []
+
+    def fail(*args):
+        writes.append(args)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "set_ads_pending", fail)
+    for _ in range(3):
+        assert nav.retry_ads(now) == []
+        assert nav.ads_next(now) > now and not nav.ads_due(now)
+    assert len(writes) == 1
+
+
 def test_retry_ads_later(clock, tmp_path):
     """挂机用的再试：没到时间什么都不做；到了时间只做存档里记着的项目，还是没要到就把下次再试的时间往后推，
     要到了就从存档里去掉。换了一个导航器（另一个任务的进程）也读得到。"""

@@ -5,6 +5,7 @@ import json
 import os
 import random
 import time
+from contextlib import nullcontext
 from dataclasses import asdict
 from statistics import mean
 
@@ -69,6 +70,9 @@ class MemoryStore(RecordStore):
     def __init__(self):
         super().__init__("unused")
         self.state = {}
+
+    def _state_lock(self):
+        return nullcontext()
 
     def _load_state(self):
         return json.loads(json.dumps(self.state))
@@ -267,6 +271,42 @@ def test_state_saved_when_file_busy(tmp_path, monkeypatch):
     store.set_account("pkg", "a")
     assert RecordStore(tmp_path).account("pkg") == "a" and len(calls) == 3
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_state_unreadable_never_overwrites(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    store = RecordStore(tmp_path)
+    store.add_play_seconds("game", "day", 125)
+    with monkeypatch.context() as m:
+        def fail(*args, **kwargs):
+            raise PermissionError
+
+        m.setattr(Path, "read_text", fail)
+        with pytest.raises(PermissionError):
+            store.set_learned_offset(2)
+    assert store.play_seconds("game", "day") == 125
+    for bad in ("[", "[]", "null"):
+        store.state_path.write_text(bad)
+        with pytest.raises(OSError):
+            store.set_learned_offset(3)
+        assert store.state_path.read_text() == bad
+
+
+def test_parallel_state_and_instances(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    a, b = (RecordStore(tmp_path, instance=i) for i in (0, 1))
+    a.add_lb_all_use("game", "day")
+    assert not b.lb_all_uses("game", "day")
+    a.set_account("game", "A")
+    b.set_account("game", "B")
+    assert a.account("game") == "A" and b.account("game") == "B"
+    a.set_ap_done("game", "hard", {"time": 1})
+    assert not b.ap_done("game", "hard")
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda s: s.add_play_seconds("game", "day", 1), [a, b] * 12))
+    assert a.play_seconds("game", "day") == b.play_seconds("game", "day") == 12
 
 
 def test_play_seconds_per_game_day_and_account(tmp_path):

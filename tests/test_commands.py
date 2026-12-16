@@ -52,6 +52,18 @@ def fake_run(monkeypatch, launched, fail=False, stats=None, cfg=None, **attrs):
     return calls, commands.cmd_run(cfg or Config(), args)
 
 
+def test_partial_run_error(monkeypatch):
+    from ournotes_auto import notify
+
+    stats = RunStats(plays=1, failures=5, reason="连续失败")
+    code = fake_run(monkeypatch, launched=False, stats=stats)[1]
+    assert code == 1
+    events = []
+    monkeypatch.setattr(notify, "push", lambda cfg, event, *args, **kwargs: events.append(event))
+    notify.task_end(Config().notify, "run", "挂机", code, stats.summary(), "", 30)
+    assert events == ["error"]
+
+
 def test_run_launches_game_first(monkeypatch):
     """游戏没在运行时 run 先启动它，等进了游戏再开始循环（#46）。"""
     calls, code = fake_run(monkeypatch, launched=True)
@@ -137,6 +149,32 @@ def test_run_arena_args(monkeypatch):
     assert cfg.play.touch.great_ratio == 0.01 and cfg.play.touch.jitter_ms == 16.0
     with pytest.raises(commands.SetupError, match="不能同时打开"):
         fake_run(monkeypatch, launched=False, arena=True, challenge=True)
+
+
+def test_switch_persists_only_after_entering_game(monkeypatch, tmp_path):
+    from contextlib import nullcontext
+
+    from ournotes_auto.records import RecordStore
+
+    monkeypatch.chdir(tmp_path)
+    cfg = Config()
+    cfg.device.package = next(iter(INTL_PACKAGES))
+    cfg.device.instance = 2
+    store = RecordStore("data", instance=2)
+    store.set_account(cfg.device.package, "old")
+    store.set_ap_done(cfg.device.package, "hard", {"time": 1})
+    nav = Nav([], fail=True)
+    nav.switch_account = lambda *args: None
+    args = build_parser().parse_args(["switch-account", "new"])
+    args.stop = threading.Event()
+    monkeypatch.setattr(commands, "_launch_game", lambda cfg: None)
+    monkeypatch.setattr(commands, "_device", lambda cfg: nullcontext((None, None)))
+    monkeypatch.setattr(commands, "_game_navigator", lambda *args: nav)
+    assert commands.cmd_switch_account(cfg, args) == 1
+    assert store.account(cfg.device.package) == "old" and store.ap_done(cfg.device.package, "hard")
+    nav.fail = False
+    assert commands.cmd_switch_account(cfg, args) == 0
+    assert store.account(cfg.device.package) == "new" and not RecordStore("data").account(cfg.device.package)
 
 
 def test_switch_account_intl_packages(monkeypatch, caplog):

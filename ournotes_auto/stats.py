@@ -875,6 +875,7 @@ class Tracker:
         self.file = self.dir / RUNNING / f"{os.getpid()}-{next(_ids)}.json"
         self._lock = release.FileLock(self.file.with_suffix(".lock"))
         self._failed = False
+        self._last_snapshot = None
         self.now: dict = {}  # 正在做什么（见 status），和运行记录一起写在 running/<id>.json 里
 
     def start(self) -> None:
@@ -929,14 +930,25 @@ class Tracker:
         s.lb_wait_s = round(stats.lb_wait_s, 1)
         s.restart = done and stats.restart
         view = self._update_files(done)
-        if done and s.plays:
+        if done and s.plays and view is not None:
             t = view.totals
             logger.info(
                 "本次运行 %s；累计运行 %s、演奏 %s 局（AP %s），%s",
                 duration(s.seconds), duration(t.run_s), f"{t.plays:,}", f"{t.ap:,}", achieved_text(view.unlocked),
             )
 
-    def _update_files(self, done: bool) -> View:
+    def _snapshot(self) -> tuple:
+        s = self.session
+        keys = [s.plays, s.fc, s.ap, s.failures, s.skips]
+        for name in ("records.jsonl", "arena.jsonl", "chores.jsonl", SESSIONS, RECRUIT_DIR):
+            try:
+                stat = (self.dir / name).stat()
+                keys.append((stat.st_mtime_ns, stat.st_size, stat.st_ino))
+            except FileNotFoundError:
+                keys.append(None)
+        return tuple(keys)
+
+    def _update_files(self, done: bool) -> View | None:
         if done:
             self._append(self.session)
             self._lock.release()
@@ -946,7 +958,14 @@ class Tracker:
         else:
             self._lock.acquire()
             self._write()
-        return refresh(self.dir, self.title, None if done else self.session, self.clock(), self.library)
+            snapshot = self._snapshot()
+            if snapshot == self._last_snapshot:
+                write_live(self.dir)
+                return None
+        view = refresh(self.dir, self.title, None if done else self.session, self.clock(), self.library)
+        if not done:
+            self._last_snapshot = snapshot
+        return view
 
     def _status(self, kind: str, detail: str, extra: dict) -> None:
         if not self._lock.held:  # 还没开始或已经结束

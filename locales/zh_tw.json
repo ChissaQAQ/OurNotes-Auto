@@ -168,7 +168,7 @@
     "opt.LbRefill": "LB 不足時用道具補充",
     "opt.LbRefill.desc": "每局開始前 LB 持有數少於每局消耗數時，從「消耗LB」→「回復」進去，只在「道具」頁用 LIVE BOOST飲料補足這一局（先用小型飲料）；絕不用星鑽、不看廣告。飲料用完或補足設定的數量後依原來的方式繼續。每局消耗 LB 為 0 或「不修改遊戲裡的設定」時不補充",
     "opt.LbRefillCount": "最多補充",
-    "opt.LbRefillCount.count": "本次最多補充多少 LB（0 為直到飲料用完）",
+    "opt.LbRefillCount.count": "本次最多補充多少 LB（0 為直到飲料用完），掛機跨日和熱更新續跑不重設額度",
     "opt.LbRefillCount.count.msg": "請輸入 0 或正整數",
     "opt.StudioClaim": "定時收穫（錄音室練習）",
     "opt.StudioClaim.desc": "開始掛機時先領一次錄音室練習，之後每隔設定的小時數回主畫面再領一次（在兩局之間或等 LB 時去領，領完回來接著掛機）。錄音室練習最多累計 12 小時，超過後效率降到 30%",

@@ -79,7 +79,7 @@ Known limitations:
 Submit them at [Issues](https://github.com/ChissaQAQ/OurNotes-Auto/issues), ideally with:
 
 - What happened, what you expected, and roughly when (logs are searched by time)
-- The log `data/ournotes.log`. The start of each run records the tool version, OS and CPU, and connecting records the emulator version, the instance's CPU / memory / frame rate, resolution, touch method and game version, so **there's no need to write down device info separately**. For the GUI, also attach `data/agent.log`. If the file is too large, cut from the "OurNotes-Auto <version>（…）" line at the start of the run where the problem happened to just after the problem
+- Run `./python/python.exe -m ournotes_auto export-logs` in PowerShell from the package folder. Review the diagnostic ZIP in `data` before sharing it. Include your emulator version and resolution. Keep raw logs and the `debug` folder private because they may contain notification keys and account details.
 - Screenshots mentioned in the log (on errors it writes "截图 debug/nav/….png")
 - For play problems: the song title and difficulty, ideally with a screenshot of the result screen
 - Logs and screenshots may contain player nicknames and friend invite codes; you may want to blur them before posting

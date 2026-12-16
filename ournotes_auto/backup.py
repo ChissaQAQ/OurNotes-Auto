@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from . import __version__, release, stats
-from .records import parse_arena, parse_chore, parse_result
+from .records import parse_arena, parse_chore, parse_result, state_lock
 
 APP = "OurNotes-Auto"
 FORMAT = 1  # 备份的格式，改了就加 1；比自己新的不导入（要先更新）
@@ -347,9 +347,10 @@ def import_bundle(data: Path, b: Bundle) -> Result:
     try:
         # 先锁上再看：打歌任务开始时先锁住自己的文件再等导入（见 stats.Tracker），两边不会都以为对方没在运行
         _check_running(data)
-        result, files = _merge(data, b)
-        if files:
-            result.backup = _write(data, files)
+        with state_lock(data):
+            result, files = _merge(data, b)
+            if files:
+                result.backup = _write(data, files)
         return result
     finally:
         lock.release()

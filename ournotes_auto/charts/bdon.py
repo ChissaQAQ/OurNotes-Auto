@@ -29,9 +29,11 @@ import logging
 import os
 import re
 import socket
+import tempfile
 import time
 import zlib
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -74,13 +76,37 @@ class HostDown(ConnectionError):
     """主机这次打开程序后下载失败过，可有可无的文件（封面）先不下载。"""
 
 
+def _index(raw: bytes) -> dict:
+    data = json.loads(raw)
+    charts = data.get("charts") if isinstance(data, dict) else None
+    if not isinstance(charts, list) or not all(isinstance(row, dict) and "musicId" in row for row in charts):
+        raise ValueError("曲目索引格式错误")
+    return data
+
+
+def _validate_manifest(raw: bytes) -> None:
+    data = json.loads(raw)
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, dict) or not all(isinstance(item, dict) for item in files.values()):
+        raise ValueError("谱面清单格式错误")
+    for name, item in files.items():
+        if "asset" in item and not isinstance(item["asset"], str):
+            raise ValueError("清单资源格式错误")
+        if name.startswith("score/") and name.endswith(".notes.json") and not item.get("asset"):
+            parts = item.get("parts")
+            if not isinstance(parts, list) or not parts or not all(
+                isinstance(p, list) and len(p) == 3 and isinstance(p[0], str) and isinstance(p[1], str) and isinstance(p[2], int)
+                for p in parts
+            ):
+                raise ValueError("谱面分块格式错误")
+
+
 def bundled_index() -> dict[str, Any] | None:
     """随整包附带的曲目列表（打包时的）；包里没带、读不了时为 None。"""
     try:
-        data = json.loads((BUNDLE / BUNDLE_INDEX).read_bytes())
+        return _index((BUNDLE / BUNDLE_INDEX).read_bytes())
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) and isinstance(data.get("charts"), list) else None
 
 
 def chart_entries(index: Any) -> dict[str, dict[str, Any]]:
@@ -154,6 +180,16 @@ class BdonClient:
         if len(digest) == 64 and hashlib.sha256(raw).hexdigest() != digest:
             raise ValueError(f"校验失败：{asset}")
 
+    def _validate(self, rel: str, raw: bytes, asset: str | None) -> None:
+        if asset:
+            self._verify(raw, asset)
+        if rel == "charts.json":
+            _index(raw)
+        elif rel.startswith("manifests/"):
+            _validate_manifest(raw)
+        elif rel.startswith("assets/") and rel.endswith(".json"):
+            json.loads(raw)  # 分块也必须是有效的 JSON 值
+
     def _cached(
         self,
         rel: str,
@@ -169,31 +205,46 @@ class BdonClient:
         ``outdated``：缓存里的那份已知是旧的，和过期了一样办——只试一次，下载不了先用旧的。"""
         retries = 3
         path = self.cache / rel
-        if path.exists():
+        try:
+            old = path.read_bytes()
+            self._validate(rel, old, None if transform else asset)
+        except FileNotFoundError:
+            old = None
+        except (OSError, ValueError):
+            logger.warning("缓存无法读取或校验失败，重新下载 %s", rel)
+            old = None
+            retries = 1
+        if old is not None:
             if not outdated and (max_age_s is None or time.time() - path.stat().st_mtime < max_age_s):
-                return path.read_bytes()
+                return old
             if outdated or max_age_s:  # 过期了（不是强制刷新）：有旧的可用，只试一次；这次打开程序后主机失败过就先不下载
                 if self._is_down(url):
                     logger.info("%s 这次打开程序后下载失败过，先用过期缓存 %s，下次打开程序再下载", urlsplit(url).hostname, path)
-                    return path.read_bytes()
+                    return old
                 retries = 1
         elif optional and self._is_down(url):
             raise HostDown(f"{urlsplit(url).hostname} 这次打开程序后下载失败过，下次打开程序再下载 {url}")
         try:
             raw = self._get(url, retries)
-        except (ConnectionError, ChartNotFound):
-            if path.exists():
+            self._validate(rel, raw, asset)
+        except (ConnectionError, ChartNotFound, ValueError) as e:
+            if old is not None:
                 logger.warning("使用过期缓存 %s", path)
-                return path.read_bytes()
+                return old
+            if isinstance(e, ValueError) and not rel.startswith("jackets/"):
+                raise ConnectionError(f"下载内容无效：{rel}") from e
             raise
-        if asset:
-            self._verify(raw, asset)
         if transform is not None:
             raw = transform(raw)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_bytes(raw)
-        tmp.replace(path)
+        with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as f:
+            tmp = Path(f.name)
+        try:
+            tmp.write_bytes(raw)
+            tmp.replace(path)
+        finally:
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
         return raw
 
     # —— 索引 / 清单 / 谱面 ——
@@ -222,7 +273,7 @@ class BdonClient:
         path = self.cache / "charts.json"
         try:
             when: float | None = path.stat().st_mtime
-            data = json.loads(path.read_bytes())
+            data = _index(path.read_bytes())
         except (OSError, ValueError):
             when, data = None, bundled_index()
         return chart_entries(data), when
@@ -264,6 +315,8 @@ class BdonClient:
 
     def asset(self, name: str) -> bytes:
         """按内容命名的资源文件（``assets/<sha256>.<扩展名>``），下载后校验，有缓存。"""
+        if not re.fullmatch(r"assets/[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+", name):
+            raise ValueError("资源文件名无效")
         return self._cached(name, self.base + name, asset=name)
 
     def notes_bytes(self, music_id: int, difficulty: str) -> bytes:

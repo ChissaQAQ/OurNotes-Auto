@@ -254,7 +254,7 @@ def test_unknown_account_fails(monkeypatch, sdk):
     """登录记录里没有：拖一下列表，内容没变就报错，不点任何一行、不点登录。"""
     game = AccountGame("title", sdk=sdk)
     nav = make(game, monkeypatch)
-    with pytest.raises(NavigationError, match="登录记录里没有账号 nobody"):
+    with pytest.raises(NavigationError, match="登录记录里没有目标账号"):
         nav.switch_account("nobody")
     assert game.drags == 1 and game.selected == A
     assert math.dist(game.drag_from[0], sdk_point((600, 520), sdk)) < 2  # 在账号名那一列，离 ⓧ 远
@@ -267,7 +267,7 @@ def test_ambiguous_account_fails(monkeypatch):
     """好几个账号都对得上：报错，不随便选一个。"""
     game = AccountGame("title", selected="someone")
     nav = make(game, monkeypatch)
-    with pytest.raises(NavigationError, match="有 2 个账号名包含 user_"):
+    with pytest.raises(NavigationError, match="有 2 个账号名符合条件"):
         nav.switch_account("user_")
     assert game.selected == "someone"
 

@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 import zipfile
 from collections.abc import Iterable, Mapping
@@ -304,7 +305,7 @@ def write_text(path: Path, text: str, tries: int = 20) -> None:
     """先写临时文件再替换，别的进程不会读到写了一半的内容（临时文件名带进程号，多开时不互相覆盖）。
     文件正被别的程序（浏览器、杀毒软件）读着时替换会失败，等一下再试；一直不行就报错，不留临时文件。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(text, encoding="utf-8")
     for attempt in range(tries):
         try:

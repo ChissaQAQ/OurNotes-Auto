@@ -158,7 +158,33 @@ def test_play_screen_keeps_going_and_forwards_stop():
     assert not g.lost
 
 
-def test_grab_error_stops_checking_but_forwards_stop():
+@pytest.mark.parametrize("manual", [True, False])
+def test_capture_stall_does_not_block_stop(manual):
+    entered, release, stop = threading.Event(), threading.Event(), threading.Event()
+
+    class Blocked:
+        def grab(self):
+            entered.set()
+            release.wait(3)
+            return None, 0
+
+    g = PlayGuard(Blocked(), TEMPLATE, lost_s=0.05, interval_s=0.01, abort_s=0.25)
+    abort = g.start(stop)
+    try:
+        assert entered.wait(1)
+        if manual:
+            stop.set()
+            assert abort.is_set()
+        else:
+            assert abort.wait(1) and g.lost and g.hold.is_set() and not stop.is_set()
+        g.stop()
+        assert g._thread.is_alive()
+    finally:
+        release.set()
+        g.stop()
+
+
+def test_grab_error_holds_and_forwards_stop():
     class Broken:
         def grab(self):
             raise OSError("capture failed")
@@ -167,7 +193,7 @@ def test_grab_error_stops_checking_but_forwards_stop():
     g = PlayGuard(Broken(), TEMPLATE, lost_s=0.05, interval_s=0.02)
     abort = g.start(stop)
     time.sleep(0.2)
-    assert not abort.is_set()
+    assert not abort.is_set() and g.hold.is_set()
     stop.set()
     assert abort.wait(1.0)
     g.stop()
