@@ -33,15 +33,13 @@ This software is free and open source; please read the [Terms of Service](TERMS_
 
 ## Quick Start
 
-1. Download an archive from [Releases](https://github.com/ChissaQAQ/OurNotes-Auto/releases/latest) and extract it; no need to install Python. Both UIs have the same features, so pick either one:
+1. Download `OurNotes-Auto-<version>-win-x64-MXU.zip` from [Releases](https://github.com/ChissaQAQ/OurNotes-Auto/releases/latest) and extract it into a separate folder. Python is included.
 
-   | Archive | UI | Also requires |
-   |---|---|---|
-   | `OurNotes-Auto-<version>-win-x64-MFAA.zip` | [MFAAvalonia](https://github.com/SweetSmellFox/MFAAvalonia) | .NET 10 Desktop Runtime (the bundled `DependencySetup_依赖库安装_win.bat` installs it in one click) |
-   | `OurNotes-Auto-<version>-win-x64-MXU.zip` | [MXU](https://github.com/MistEO/MXU) | WebView2 (usually preinstalled on Windows 10/11) |
+   MXU requires [VC++ 2015–2022 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) and WebView2 (usually preinstalled on Windows 10/11).
 
-   Both require the [VC++ 2015–2022 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
-2. Run `MFAAvalonia.exe` or `mxu.exe`, and read through the instructions shown on first launch.
+   > MXU is the only maintained GUI. If you used MFAA, export a backup from Statistics & Achievements in the old version and import it in MXU. Keep your old folder and set up your device and tasks again.
+
+2. Run `mxu.exe`, and read through the instructions shown on first launch.
 3. In the connection settings, choose "MuMu Emulator" and the instance to use (the adb address of instance n is `127.0.0.1:16384+32n`).
 4. Check the tasks, set the options and start. The game just needs to be on the Home screen or the Free LIVE Select Song screen, and it doesn't even need to be running: every task except "Quit Game", "Open Stats Window" and "Test Notification" starts it first (if it is already running, that instance is used), then waits through the title screen, login bonus and notices to get into the game.
 
@@ -99,4 +97,4 @@ The software icon (`docs/ui/icon.png`, `docs/ui/logo.ico`) is taken from the off
 - [autodori](https://github.com/EvATive7/autodori): design reference (GPLv3). This project does not copy its code
 - [bdon.moe](https://bdon.moe/) chart site, [haneoka.org](https://haneoka.org/) International server song title data (the bundled title table was compiled from it; it isn't accessed at run time)
 - [MaaFramework](https://github.com/MaaXYZ/MaaFramework), [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) and [MaaCommonAssets](https://github.com/MaaXYZ/MaaCommonAssets) (OCR models)
-- GUI: [MFAAvalonia](https://github.com/SweetSmellFox/MFAAvalonia), [MXU](https://github.com/MistEO/MXU)
+- GUI: [MXU](https://github.com/MaaXYZ/MXU)

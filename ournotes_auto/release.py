@@ -37,7 +37,7 @@ FORMAT = 1  # release.json / update.json 的格式
 LAYOUT = 1  # 打包方式（嵌入式 Python 的 ._pth 等）变了就加 1，旧包只能整包更新
 AGENT_EXEC = "./python/python.exe"
 AGENT_ARGS = ("./agent/main.py",)
-UI_EXE = {"mfaa": "MFAAvalonia.exe", "mxu": "mxu.exe"}
+UI_EXE = {"mxu": "mxu.exe"}
 USER_DIRS = frozenset({"config", "data", "cache", "debug"})  # 用户数据和界面的日志、缓存，更新时不动
 APP_DIRS = ("agent", "ournotes_auto", "tasks", "locales", "docs", "resource")
 APP_TOP_FILES = ("interface.json", "LICENSE", "TERMS_OF_SERVICE.md", "THIRD_PARTY_NOTICES.md", "config.example.yaml")
@@ -47,7 +47,7 @@ MODEL_DIR = "resource/model"  # OCR 模型体积大、很少变，算运行环�
 # （自动更新不下载它、也不动它），也不算运行环境（它变了不用整包更新）。安装目录里没有、比谱面站旧都不要紧，
 # 缺的、旧的谱面程序照常从谱面站下载
 BUNDLE_DIR = "ournotes_auto/charts/bundle"
-# Agent 进程加载的本项目文件。MFAA 的 Agent 常驻，这些改了要重启界面才生效；tests/test_release.py 检查 Agent
+# Agent 进程加载的本项目文件。这些改了要重启界面才生效；tests/test_release.py 检查 Agent
 # 实际导入的模块都在这里。ournotes_auto/__init__.py 只有版本号（测试检查），Agent 用旧的版本号不影响运行，不算。
 SHELL = frozenset(
     {
@@ -111,55 +111,53 @@ UPDATE_OPTION = "UpdateView"
 
 
 def render_interface(data: Mapping[str, Any], kind: str, version: str | None = None, agent_exec: str = AGENT_EXEC, agent_args: Iterable[str] = AGENT_ARGS) -> dict:
-    """项目的 interface.json → 界面 ``kind``（mfaa / mxu）用的：写版本号和 Agent 启动命令，MXU 另加设置页的
-    「统计与成就」卡片和全局选项分组（所有任务共用、拟人化、更新）。"""
+    """生成 MXU 接口，写入版本号、Agent 启动命令、统计卡片和设置分组。"""
+    if kind not in UI_EXE:
+        raise ValueError(f"不支持的前端：{kind}")
     data = dict(data)
     if version:
         data["version"] = version
     data["agent"] = {**data.get("agent", {}), "child_exec": agent_exec, "child_args": list(agent_args)}
-    data.pop("setting", None)
-    if kind == "mxu":
-        # MXU 把全局选项放进设置页的分组；MFAA 2.16.2 读到 setting 会连接卡住
-        data["option"] = {
-            **data.get("option", {}),
-            STATS_OPTION: {"type": "checkbox", "label": f"$opt.{STATS_OPTION}", "description": f"$opt.{STATS_OPTION}.desc", "cases": []},
-        }
-        shared = [o for o in data["global_option"] if o not in HUMANIZE_OPTIONS and o not in UPDATE_OPTIONS]
-        humanize = [o for o in data["global_option"] if o in HUMANIZE_OPTIONS]
-        update = [o for o in data["global_option"] if o in UPDATE_OPTIONS]
-        data["setting"] = [
+    data["option"] = {
+        **data.get("option", {}),
+        STATS_OPTION: {"type": "checkbox", "label": f"$opt.{STATS_OPTION}", "description": f"$opt.{STATS_OPTION}.desc", "cases": []},
+    }
+    shared = [o for o in data["global_option"] if o not in HUMANIZE_OPTIONS and o not in UPDATE_OPTIONS]
+    humanize = [o for o in data["global_option"] if o in HUMANIZE_OPTIONS]
+    update = [o for o in data["global_option"] if o in UPDATE_OPTIONS]
+    data["setting"] = [
+        {
+            "name": "stats",
+            "label": "$setting.stats",
+            "description": "$setting.stats.desc",
+            "icon": "docs/ui/icon.png",
+            "option": [STATS_OPTION],
+        },
+        {
+            "name": "global",
+            "label": "$setting.global",
+            "description": "$setting.global.desc",
+            "option": shared,
+        },
+    ]
+    if humanize:
+        data["setting"].append(
             {
-                "name": "stats",
-                "label": "$setting.stats",
-                "description": "$setting.stats.desc",
-                "icon": "docs/ui/icon.png",
-                "option": [STATS_OPTION],
-            },
+                "name": "humanize",
+                "label": "$setting.humanize",
+                "description": "$setting.humanize.desc",
+                "option": humanize,
+            }
+        )
+    if update:
+        data["setting"].append(
             {
-                "name": "global",
-                "label": "$setting.global",
-                "description": "$setting.global.desc",
-                "option": shared,
-            },
-        ]
-        if humanize:
-            data["setting"].append(
-                {
-                    "name": "humanize",
-                    "label": "$setting.humanize",
-                    "description": "$setting.humanize.desc",
-                    "option": humanize,
-                }
-            )
-        if update:
-            data["setting"].append(
-                {
-                    "name": "update",
-                    "label": "$setting.update",
-                    "description": "$setting.update.desc",
-                    "option": [UPDATE_OPTION, *update],
-                }
-            )
+                "name": "update",
+                "label": "$setting.update",
+                "description": "$setting.update.desc",
+                "option": [UPDATE_OPTION, *update],
+            }
+        )
     return data
 
 

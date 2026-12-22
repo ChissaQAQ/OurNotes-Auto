@@ -26,7 +26,7 @@ def fake_run(monkeypatch, launched, fail=False, stats=None, cfg=None, **attrs):
     """把 ``run`` 命令用到的设备、导航、循环都换成假的，返回调用顺序。``stats`` 是循环的结果，
     ``attrs`` 设到命令参数上；传给 Runner 的参数记在 ``runner.Runner.args``。"""
     calls = []
-    monkeypatch.setattr(commands, "_launch_game", lambda cfg: calls.append("launch") or launched)
+    monkeypatch.setattr(commands, "_launch_game", lambda cfg: calls.append("launch") or (0.0 if launched else None))
 
     @contextmanager
     def open_context(cfg, stop, watch_combo=False, record=True):
@@ -66,8 +66,33 @@ def test_partial_run_error(monkeypatch):
 
 def test_run_launches_game_first(monkeypatch):
     """游戏没在运行时 run 先启动它，等进了游戏再开始循环（#46）。"""
-    calls, code = fake_run(monkeypatch, launched=True)
+    calls, code = fake_run(monkeypatch, launched=True, verbose=1)
+    assert runner.Runner.args[1].launch_started_at == 0.0 and runner.Runner.args[1].debug_shots
     assert calls == ["launch", "open", "in_game", "run"] and code == 0
+
+
+def test_launch_grace_starts_before_waiting_for_device(monkeypatch):
+    from ournotes_auto.device import adb
+
+    now = [10.0]
+    monkeypatch.setattr(adb, "resolve_package", lambda cfg: None)
+    monkeypatch.setattr(adb, "start_app", lambda cfg: True)
+    monkeypatch.setattr(commands.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(commands.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    assert commands._launch_game(Config()) == 10.0 and now[0] == 13.0
+    monkeypatch.setattr(adb, "start_app", lambda cfg: False)
+    assert commands._launch_game(Config()) is None
+
+
+@pytest.mark.parametrize("debug", [False, True])
+def test_game_navigator_debug_and_launch(monkeypatch, tmp_path, debug):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(commands, "_ocr", lambda cfg: object())
+    args = build_parser().parse_args((["-v"] if debug else []) + ["start"])
+    args.stop = threading.Event()
+    src = SimpleNamespace(ipc=SimpleNamespace(refresh_display_id=lambda: None))
+    nav = commands._game_navigator(Config(), args, src, object(), 10.0)
+    assert nav.launch_started_at == 10.0 and nav.debug_shots is debug
 
 
 def test_run_game_already_running(monkeypatch):
@@ -134,6 +159,32 @@ def test_run_passes_tracker(monkeypatch):
     cfg.loop.continues = True
     fake_run(monkeypatch, launched=False, cfg=cfg)
     assert runner.Runner.args[9].session.continues is True
+
+
+def test_gekiso_args(monkeypatch):
+    args = build_parser().parse_args(["run", "--gekiso"])
+    fake_run(monkeypatch, launched=False, gekiso=args.gekiso, use_skip=True)
+    cfg = runner.Runner.args[0]
+    assert cfg.loop.gekiso and cfg.loop.multiplayer and not cfg.loop.arena and not cfg.loop.use_skip
+    assert cfg.play.touch.great_ratio >= 0.01 and cfg.play.touch.jitter_ms >= 16
+    for other in ("trial", "challenge", "arena"):
+        with pytest.raises(commands.SetupError, match="不能同时打开"):
+            fake_run(monkeypatch, launched=False, gekiso=True, **{other: True})
+
+
+@pytest.mark.parametrize("option", ["wait_lb", "until_lb_empty", "lb_refill"])
+def test_gekiso_no_pre_match_lb_options(monkeypatch, option):
+    with pytest.raises(commands.SetupError, match="匹配后"):
+        fake_run(monkeypatch, launched=False, gekiso=True, **{option: True})
+
+
+def test_run_arena_selected(monkeypatch):
+    args = build_parser().parse_args(["run", "--arena", "--arena-band", "selected", "--arena-bands", "mygo,mewtype"])
+    fake_run(monkeypatch, launched=False, arena=True, arena_band=args.arena_band, arena_bands=args.arena_bands)
+    assert runner.Runner.args[0].loop.arena_bands == "mygo,mewtype"
+    for bands in ("", " , ", "mygo,unknown"):
+        with pytest.raises(commands.SetupError, match="乐队"):
+            fake_run(monkeypatch, launched=False, arena=True, arena_band="selected", arena_bands=bands)
 
 
 def test_run_arena_args(monkeypatch):

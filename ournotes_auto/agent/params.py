@@ -26,6 +26,7 @@ TASKS = {
     "challenge": "挑战演出",
     "trial": "试炼演出",
     "trial_idle": "挂机（试炼演出）",
+    "gekiso": "激奏演出",
     "arena": "激奏舞台",
     "arena_idle": "挂机（激奏舞台）",
     "quit": "退出游戏",
@@ -33,7 +34,7 @@ TASKS = {
     "notify_test": "推送测试",
 }
 LOCAL_TASKS = {"records", "notify_test"}  # 不需要连接模拟器
-RUN_TASKS = ("repeat", "clear_lb", "idle", "ap", "challenge", "trial", "trial_idle", "arena", "arena_idle")
+RUN_TASKS = ("repeat", "clear_lb", "idle", "ap", "challenge", "trial", "trial_idle", "arena", "arena_idle", "gekiso")
 IDLE_TASKS = ("idle", "arena_idle", "trial_idle")  # 挂机：LB 用完等恢复、定时领取
 TRIAL_TASKS = ("trial", "trial_idle")
 # 领取日常的各项（与 ``daily --jobs`` 一致），界面上的开关是 attach 里的 ``daily_<项目>``
@@ -283,7 +284,12 @@ def _arena_settings(task: str, attach: Mapping[str, Any]) -> dict[str, str]:
         "loop.arena_band": (band := _choice(attach, "arena_band", ARENA_BAND_MODES)),
         "game.difficulty": _choice(attach, "arena_difficulty", DIFFICULTIES) if "arena_difficulty" in attach else "expert",
     }
-    if band == "rotate":
+    if band == "selected":
+        bands = [b for b in ARENA_BANDS if flag(attach, f"arena_pick_{b}")]
+        if not bands:
+            raise ParamError("指定乐队轮换请至少选择一个乐队")
+        sets["loop.arena_bands"] = ",".join(bands)
+    if band in ("rotate", "selected"):
         sets["loop.arena_games_per_band"] = str(_int(attach, "arena_games_per_band", 1))
     if task == "arena":
         sets.update(_lb_cost(attach))
@@ -338,7 +344,7 @@ def run_settings(task: str, attach: Mapping[str, Any]) -> dict[str, str]:
     （``keep`` 或 200/400/800/1600），不用 LB 相关的选项。
     试炼演出使用同样的选曲和难度设置，LB 选项与清体力相同；挂机（试炼演出）还可固定消耗 0，支持定时领取。
     激奏舞台 / 挂机（激奏舞台）没有选曲，另有 ``arena_difficulty``（四个难度）和 ``arena_band``（current、各乐队或
-    rotate，rotate 时还有 ``arena_games_per_band``），LB 选项分别同重复刷歌 / 挂机，挂机（激奏舞台）同样定时领取。
+    rotate、selected），轮换时共用 ``arena_games_per_band``，selected 只轮换勾选的乐队。挂机（激奏舞台）同样定时领取。
     """
     if task not in RUN_TASKS:
         raise ParamError(f"未知任务：{task}")
@@ -349,6 +355,7 @@ def run_settings(task: str, attach: Mapping[str, Any]) -> dict[str, str]:
         "loop.challenge": "true" if task == "challenge" else "false",
         "loop.trial": "true" if task in TRIAL_TASKS else "false",
         "loop.arena": "false",
+        "loop.gekiso": "true" if task == "gekiso" else "false",
         "loop.studio_claim_hours": _studio_claim(attach) if idle else "0",
         "loop.daily_claim_time": _daily_claim(attach) if idle else "",
         "loop.daily_hours": _daily_hours(attach),
@@ -361,6 +368,15 @@ def run_settings(task: str, attach: Mapping[str, Any]) -> dict[str, str]:
         return {**sets, **_ap_settings(attach)}
     if task == "challenge" or task in TRIAL_TASKS:
         return {**sets, **_event_live_settings(task, attach)}
+    if task == "gekiso":
+        return {
+            **sets,
+            **_lb_cost(attach),
+            "game.lb_refill": "false",
+            "game.difficulty": _choice(attach, "arena_difficulty", DIFFICULTIES),
+            "loop.until_lb_empty": "false",
+            "loop.wait_lb": "false",
+        }
     if task in ("arena", "arena_idle"):
         return {**sets, **_arena_settings(task, attach)}
     sets["game.difficulty"], high_first = _difficulty(attach)

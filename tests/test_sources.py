@@ -463,6 +463,19 @@ def test_arena_bands():
     assert src.advance(nav, True) and src.advance(nav, False) and nav.calls == ["millsage", "millsage"]
 
 
+@pytest.mark.parametrize("bands,expected", [
+    ("dumbrock, MyGO, mewtype,mygo", ["mygo", "mewtype", "dumbrock"]),
+    ("millsage", ["millsage"]),
+])
+def test_arena_bands_selected(bands, expected):
+    nav = BandNav("dumbrock")
+    src = ArenaBands("selected", games=2, bands=bands)
+    for i, band in enumerate([b for b in expected for _ in range(2)] + [expected[0]]):
+        assert src.advance(nav, i == 0)
+        assert nav.current == src.required_band == band
+        src.done(None, "expert", None)
+
+
 def test_arena_bands_rotate():
     """轮流：先回到激奏舞台首页读出现在的乐队，从它开始每队打够局数（没打成的也算）换下一队，轮完从头来。"""
     nav = BandNav("millsage")

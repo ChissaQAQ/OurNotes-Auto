@@ -101,7 +101,7 @@ def focus(hwnd: int) -> None:
 
 
 def _wmi_start(cmd: str, cwd: Path) -> bool:
-    """通过 WMI 启动（父进程是 WMI，不在界面的作业对象里）：MFAA 把 Agent 放进不允许脱离的作业对象，
+    """通过 WMI 启动（父进程是 WMI，不在界面的作业对象里）：如果宿主把 Agent 放进不允许脱离的作业对象，
     关界面时连同子进程一起结束。做法同 :func:`.updater.escape_job`。"""
     script = (
         "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create"

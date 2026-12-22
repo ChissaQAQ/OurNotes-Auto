@@ -1,7 +1,5 @@
 """Agent 的日志：界面上看得到的那部分按通用界面（环境变量 PI_CLIENT_NAME）的约定输出。
 
-- MFAAvalonia：每行以 ``info:`` / ``warn:`` / ``err:`` 等开头的输出显示在界面日志里（按 Markdown 渲染），
-  其余只进它自己的日志文件；
 - MXU：标准输出里的 HTML ``<span>`` 行，截图（:data:`~ournotes_auto.logfile.IMAGE_LOGGER`）是 ``<img>``；
 - 其他（命令行调试）：普通文本。
 """
@@ -15,13 +13,6 @@ import sys
 
 from ..logfile import IMAGE_LOGGER, file_handler
 
-MFAA_PREFIX = {
-    "DEBUG": "debug",
-    "INFO": "info",
-    "WARNING": "warn",
-    "ERROR": "err",
-    "CRITICAL": "critical",
-}
 # 普通信息用界面默认颜色，和 MXU 自己的日志一致
 HTML_COLOR = {
     "DEBUG": "deepskyblue",
@@ -49,9 +40,6 @@ class UiFormatter(logging.Formatter):
         if record.name == IMAGE_LOGGER and self.client == "MXU":
             # MXU 把相对路径的图片按程序目录读进来显示（Agent 的工作目录就是程序目录）
             return f'<img src="{html.escape(msg.strip())}" style="max-width:480px;width:100%;" />'
-        if self.client in ("MFAAVALONIA", "MFAA"):
-            prefix = MFAA_PREFIX.get(record.levelname, "info")
-            return "\n".join(f"{prefix}:{line}" for line in lines)
         if self.client == "MXU":
             # 整行包在 span 里：MXU 会把像路径、网址、全大写单词的纯文本行当成文件或网址去加载
             color = HTML_COLOR.get(record.levelname)

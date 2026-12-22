@@ -33,15 +33,13 @@
 
 ## 快速開始
 
-1. 在 [Releases](https://github.com/ChissaQAQ/OurNotes-Auto/releases/latest) 下載一個壓縮檔並解壓縮，不用安裝 Python。兩種介面功能相同，任選一個：
+1. 從 [Releases](https://github.com/ChissaQAQ/OurNotes-Auto/releases/latest) 下載 `OurNotes-Auto-<版本>-win-x64-MXU.zip`，解壓縮到獨立資料夾。內含 Python。
 
-   | 壓縮檔 | 介面 | 另外需要 |
-   |---|---|---|
-   | `OurNotes-Auto-<版本>-win-x64-MFAA.zip` | [MFAAvalonia](https://github.com/SweetSmellFox/MFAAvalonia) | .NET 10 桌面執行階段（包裡的 `DependencySetup_依赖库安装_win.bat` 可一鍵安裝） |
-   | `OurNotes-Auto-<版本>-win-x64-MXU.zip` | [MXU](https://github.com/MistEO/MXU) | WebView2（Windows 10/11 通常已內建） |
+   需要 [VC++ 2015–2022 可轉散發套件](https://aka.ms/vs/17/release/vc_redist.x64.exe) 和 WebView2（Windows 10/11 通常已內建）。
 
-   兩種都需要 [VC++ 2015–2022 可轉散發套件](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
-2. 執行 `MFAAvalonia.exe` 或 `mxu.exe`，先讀完首次開啟時的使用說明。
+   > 目前僅維護 MXU 圖形介面。原 MFAA 使用者請從舊版「統計與成就」匯出備份，在新版匯入。裝置和任務選項需要重新設定，請保留舊資料夾。
+
+2. 執行 `mxu.exe`，先讀完首次開啟時的使用說明。
 3. 連線設定裡選「MuMu 模擬器」和要用的實例（第 n 個實例的 adb 位址是 `127.0.0.1:16384+32n`）。
 4. 勾選任務、設定選項後開始。遊戲停在主畫面或自由演出選曲頁即可，遊戲沒開也行：除了「關閉遊戲」「開啟統計視窗」「推播測試」，其餘任務都會先啟動它（已經開著就直接用），再等過標題畫面、登入獎勵和公告進入遊戲。
 
@@ -99,4 +97,4 @@ Copyright (C) 2026 ChissaQAQ
 - [autodori](https://github.com/EvATive7/autodori)：設計參考（GPLv3）。本專案沒有複製其程式碼
 - [bdon.moe](https://bdon.moe/) 譜面站，[haneoka.org](https://haneoka.org/) 國際服曲名資料（隨套件附帶的曲名表整理自這裡，執行時不會連線）
 - [MaaFramework](https://github.com/MaaXYZ/MaaFramework)、[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) 與 [MaaCommonAssets](https://github.com/MaaXYZ/MaaCommonAssets)（OCR 模型）
-- 圖形介面：[MFAAvalonia](https://github.com/SweetSmellFox/MFAAvalonia)、[MXU](https://github.com/MistEO/MXU)
+- 圖形介面：[MXU](https://github.com/MaaXYZ/MXU)

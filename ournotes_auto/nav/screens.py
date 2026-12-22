@@ -28,6 +28,8 @@ class Screen(StrEnum):
     CP_SETTING = "挑战pt消耗设置"  # 挑战演出乐队确认页「CP 设置」打开的弹窗：每局消耗 200/400/800/1600
     # 激奏舞台（从演出首页的「激奏舞台」进，多人对局）：首页「LIVE START」→ 匹配确认 → 正在匹配 → 匹配房间
     # （成员到齐后转盘定歌）→ 难度选择（点 EXPERT、准备完毕）→ 演奏 → 结果弹窗、排名页（先后不定）→ 普通的结算页 → 首页
+    GEKISO_SONG_SELECT = "激奏演出-乐曲选择"
+    GEKISO_BAND_CONFIRM = "激奏演出-乐队确认"
     ARENA_TOP = "激奏舞台"  # 首页：右上角 LB，下面「消耗LB」「LIVE START」，乐队图标右边 ▶▶ 换乐队
     ARENA_MATCH_CONFIRM = "激奏舞台-匹配确认"  # 左取消右 OK
     ARENA_MATCHING = "激奏舞台-匹配中"  # 「正在匹配」弹窗、匹配房间（等成员到齐）
@@ -36,6 +38,7 @@ class Screen(StrEnum):
     ARENA_DIFFICULTY = "激奏舞台-难度选择"
     ARENA_RESULT = "激奏舞台-结果"  # 演奏后弹出的「结果 3rd AP+15」（名次、段位分），下方「下一步」
     ARENA_RANKING = "激奏舞台-排名"  # 各玩家的名次、分数（「演出记录」切到判定数），右下「下一步」
+    ARENA_RANK_DOWN = "激奏舞台-段位下降"
     ARENA_RANK_UP = "激奏舞台-段位提升"  # 「RANK UP」大字和新旧段位，没有按钮，点一下继续
     LIVE_OPTIONS = "演出前选项设置"
     LB_SETTING = "LB消耗设置"
@@ -63,6 +66,7 @@ class Screen(StrEnum):
     # 结算奖励页之后弹出的「RANK UP」（两位成员的羁绊等级，或「乐队RANK」），只有「OK」，LB 不回满
     BOND_UP = "羁绊/乐队等级提升"
     POPUP = "弹窗"  # 其他底部中央只有「关闭」的弹窗（如最高分评级提升、登录后的公告），关掉即可
+    EVENT_PROMO = "活动宣传弹窗"  # 宣传图右上角是蓝底白叉，需结合截图确认
     # 看完故事、羁绊升级后的「乐曲解锁」（现在可以选择「曲名」了。）「故事解锁」（视角故事 / 羁绊故事…已解锁。），
     # 只有「关闭」，比一般弹窗靠上
     UNLOCK = "解锁提示"
@@ -190,7 +194,7 @@ RANK_UP_ROI: Rect = (440, 220, 400, 120)
 BOND_UP_ROI: Rect = (440, 90, 400, 100)
 # 认不出的弹窗：「OK」在中下部，画面上没有这些字才点（确认框、花星钻、招募之类的一律不点）
 OK_POPUP_ROI: Rect = (340, 450, 600, 250)
-OK_POPUP_BLOCK = ("取消", "确定", "购买", "星钻", "恢复", "使用", "招募", "下载")
+OK_POPUP_BLOCK = ("取消", "确定", "购买", "星钻", "恢复", "使用", "招募", "下载", "支付", "充值", "付费")
 # 认不出的画面上试着点空白处之前（导航的 _recover、招募演出里的展示画面）：画面上有这些字就不点
 # （可能点到购买、用星钻、消耗道具上）
 RECOVER_BLOCK = (*OK_POPUP_BLOCK, "兑换", "消耗", "跳过", "解锁", "升级")
@@ -253,6 +257,8 @@ HOME_TALK_TOP = 470
 # 加载、下载中的画面认不出，但可能持续很久（下载数据、故事），不算卡住
 LOADING_TEXTS = ("LOADING", "下载", "%")
 
+GEKISO_DIRECT_ROI: Rect = (730, 620, 155, 80)
+GEKISO_BATTLE_ROI: Rect = (1050, 620, 230, 80)
 # 激奏舞台的乐队（loop.arena_band），按首页 ▶▶ 切换的顺序
 ARENA_BANDS = ("mygo", "avemujica", "mewtype", "millsage", "dumbrock")
 # 首页左上角标题「激奏舞台」之外，下面这些至少要有一个（说明弹窗等别的页面标题也可能是激奏舞台）
@@ -264,7 +270,8 @@ ARENA_FAILED_CLOSE_ROI: Rect = (440, 540, 400, 60)
 ARENA_FAILED_TEXTS = ("未找到对手", "匹配过程中")
 ARENA_RESULT_ROI: Rect = (440, 270, 500, 60)  # 结果弹窗的「结果 3rd AP+15」
 ARENA_AP_ROI: Rect = (690, 425, 90, 45)  # 结果弹窗上加分后的段位分
-ARENA_TIER_ROI: Rect = (400, 490, 480, 50)  # 段位提升：左右两个段位名
+PLAY_SCORE_ROI: Rect = (0, 0, 300, 170)  # 演奏画面左上角的 SCORE
+ARENA_TIER_ROI: Rect = (400, 490, 480, 50)  # 段位变化：左右两个段位名
 ARENA_RECORD_ROI: Rect = (720, 630, 250, 60)  # 排名页底部的「演出记录」
 ARENA_PLACE_ROI: Rect = (20, 330, 200, 150)  # 排名页左边自己的名次（大号的「3rd」）
 ARENA_SONG_ROI: Rect = (780, 385, 490, 50)  # 难度选择页右边封面下的曲名
@@ -424,6 +431,23 @@ def _setting_dialog(items: list[OcrItem], title: OcrItem) -> Screen:
     return Screen.CP_SETTING if find(items, "CP", exact=True) else Screen.LB_SETTING
 
 
+def arena_rank_change(items: list[OcrItem], roi: Rect = (0, 0, 1280, 360)) -> Screen | None:
+    """段位变化的大标题，只在上半部找，排除带确认操作的弹窗、演奏和羁绊升级。"""
+    if find(items, "ANKUP", roi):
+        rank = Screen.ARENA_RANK_UP
+    elif find(items, "ANKDOWN", roi):
+        rank = Screen.ARENA_RANK_DOWN
+    else:
+        return None
+    if (
+        find(items, "OK", exact=True)
+        or find(items, "SCORE", PLAY_SCORE_ROI)
+        or any(find(items, t) for t in (*OK_POPUP_BLOCK, "羁绊等级", "乐队RANK", "玩家等级"))
+    ):
+        return None
+    return rank
+
+
 def classify(items: list[OcrItem]) -> Screen:
     now_loading = any("LOADING" in it.text.upper() for it in items)
     for text, screen in _DIALOGS.items():
@@ -509,10 +533,14 @@ def classify(items: list[OcrItem]) -> Screen:
             if screen is Screen.ARENA_TOP and not any(find(items, mark) for mark in ARENA_TOP_MARKS):
                 continue
             if screen is Screen.SONG_SELECT:
+                if find(items, "直接开始", GEKISO_DIRECT_ROI, exact=True):
+                    return Screen.GEKISO_SONG_SELECT
                 if find(items, "试炼乐曲", TRIAL_SONG_MARK_ROI, exact=True):
                     return Screen.TRIAL_SONG_SELECT
                 if _challenge_song_select(items):
                     return Screen.CHALLENGE_SONG_SELECT
+            if screen is Screen.BAND_CONFIRM and find(items, "自由对战", GEKISO_BATTLE_ROI, exact=True):
+                return Screen.GEKISO_BAND_CONFIRM
             # English 界面上「消耗LB」按钮也叫「Settings」，但上面有「Use All x1 Left」（全部消耗剩余n次）
             if screen is Screen.BAND_CONFIRM and (
                 (find(items, "设置", CP_BUTTON_ROI, exact=True) and not find(items, "全部消耗"))
@@ -566,14 +594,13 @@ def _arena(items: list[OcrItem]) -> Screen | None:
         find(items, "演出记录", ARENA_RECORD_ROI) or any("PERFORMER" in it.text.upper() for it in items)
     ):
         return Screen.ARENA_RANKING
-    # 段位提升的 RANK UP 大字和羁绊等级的一样高，但没有 OK，下面是新旧两个段位名
-    if (
-        find(items, "ANKUP", BOND_UP_ROI)
-        and not find(items, "OK", CLOSE_ROI, exact=True)
-        and not any(find(items, text) for text in ("羁绊等级", "乐队RANK", "玩家等级"))
-        and sum(in_roi(it, ARENA_TIER_ROI) for it in items) >= 2
-    ):
-        return Screen.ARENA_RANK_UP
+    # 升降段时徽章上的弧形小字经常只能读出一个。单个段位名须配合完整的大标题。
+    rank = arena_rank_change(items, BOND_UP_ROI)
+    if rank is not None:
+        tiers = sum(in_roi(it, ARENA_TIER_ROI) for it in items)
+        title = find(items, "RANKUP" if rank is Screen.ARENA_RANK_UP else "RANKDOWN", BOND_UP_ROI, exact=True)
+        if tiers >= 2 or (tiers == 1 and title and title.h >= 60):
+            return rank
     # 激奏舞台的说明（第一次进来时也可能弹出）：左「关闭」右「下一步」
     if find(items, "前往帮助") and find(items, "关闭", exact=True):
         return Screen.POPUP

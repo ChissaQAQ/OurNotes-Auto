@@ -53,7 +53,8 @@ def test_is_newer(latest, current, newer):
 def test_render_interface():
     data = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))
     mxu = release.render_interface(data, "mxu", "v9.9.9")
-    mfaa = release.render_interface(data, "mfaa", "v9.9.9")
+    with pytest.raises(ValueError, match="不支持的前端"):
+        release.render_interface(data, "mfaa")
     assert [s["name"] for s in mxu["setting"]] == ["stats", "global", "humanize", "update"]
     # 全局选项分成「所有任务共用」「拟人化」「更新」三组，各自保持 global_option 里的顺序，合起来一个不少
     shared, humanize, update = (mxu["setting"][i]["option"] for i in (1, 2, 3))
@@ -63,7 +64,7 @@ def test_render_interface():
     assert [s["name"] for s in release.render_interface({**data, "global_option": ["Touch"]}, "mxu")["setting"]] == ["stats", "global"]
     # 设置页的「统计与成就」卡片：没有可选项的多选框，界面只显示它的说明（data/stats_mxu.md）
     assert mxu["setting"][0]["option"] == [release.STATS_OPTION] and mxu["option"][release.STATS_OPTION]["cases"] == []
-    assert release.STATS_OPTION not in mfaa.get("option", {}) and release.STATS_OPTION not in data.get("option", {})
+    assert release.STATS_OPTION not in data.get("option", {})
     # 「版本状态」卡片定义在 tasks/common.json 里（两种界面的包一样），只有 MXU 的设置页引用：打包时不能再往
     # interface.json 的 option 里加东西，v0.2.0～v0.2.6 算摘要时只去掉 STATS_OPTION，整包更新核对会对不上
     assert set(mxu["option"]) == {release.STATS_OPTION} and release.UPDATE_OPTION not in data["global_option"]
@@ -71,12 +72,12 @@ def test_render_interface():
     assert card == {"type": "checkbox", "label": "$opt.UpdateView", "description": "$opt.UpdateView.desc", "cases": []}
     for path in data["languages"].values():
         assert json.loads((ROOT / path).read_text(encoding="utf-8"))["opt.UpdateView.desc"] == release.UPDATE_CARD
-    assert "setting" not in mfaa and "setting" not in data  # MFAA 2.16.2 读到 setting 会连接卡住
+    assert "setting" not in data
     assert release.render_interface(mxu, "mxu") == mxu  # 再生成一遍不变（Agent 补卡片时）
-    assert (mfaa["version"], mfaa["agent"]["child_exec"], mfaa["agent"]["child_args"]) == ("v9.9.9", release.AGENT_EXEC, list(release.AGENT_ARGS))
+    assert (mxu["version"], mxu["agent"]["child_exec"], mxu["agent"]["child_args"]) == ("v9.9.9", release.AGENT_EXEC, list(release.AGENT_ARGS))
     # 只差打包时写的部分，摘要一样；改了别的就不一样
     digest = release.interface_digest(data)
-    assert release.interface_digest(mxu) == release.interface_digest(mfaa) == digest
+    assert release.interface_digest(mxu) == digest
     assert release.interface_digest({**data, "global_option": []}) != digest
 
 
@@ -134,11 +135,11 @@ def test_tree_digest(tmp_path):
 
 
 def _local(files, runtime="r1"):
-    return {"ui": "mfaa", "runtime": runtime, "files": files}
+    return {"ui": "mxu", "runtime": runtime, "files": files}
 
 
 def _manifest(files, runtime="r1"):
-    return {"runtime": {"mfaa": runtime, "mxu": "other"}, "files": files}
+    return {"runtime": {"mxu": runtime}, "files": files}
 
 
 @pytest.mark.parametrize(
@@ -159,7 +160,7 @@ def test_tier(new, runtime, expected):
 
 
 def test_tier_missing_runtime_for_ui():
-    assert release.tier(_local({}), {"runtime": {"mxu": "r1"}, "files": {}}) == "full"
+    assert release.tier(_local({}), {"runtime": {}, "files": {}}) == "full"
 
 
 # ---------------------------------------------------------------- MXU 设置页的「版本状态」卡片
@@ -182,7 +183,10 @@ def test_update_card(tmp_path):
     t = 1_800_000_000.0
     when, never = release._when(t), "还没有检查过更新，开始任意任务时会检查。"
     assert re.fullmatch(r"\d\d-\d\d \d\d:\d\d", when) and release._when(None) == release._when("x") == release._when(float("inf")) == ""
-    assert release.update_card(tmp_path) is None and release.update_card(_mxu(tmp_path / "mfaa", ui="mfaa")) is None
+    assert release.update_card(tmp_path) is None
+    legacy = tmp_path / "mfaa"
+    release.write_json(legacy / release.RELEASE_FILE, {"ui": "mfaa", "files": {}})
+    assert release.read_release(legacy) is None and release.update_card(legacy) is None
     root = _mxu(tmp_path / "mxu")
     text = release.update_card(root)
     assert ">v0.1.0</b>" in text and html.escape(release.BADGE_URL) in text and text.count(f'href="{release.DOWNLOAD_URL}"') == 2

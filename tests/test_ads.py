@@ -584,6 +584,24 @@ def test_ad_store_page_and_silent_reward(clock):
     assert_clean(game)
 
 
+@pytest.mark.parametrize("debug", [False, True])
+def test_normal_ad_shots_only_with_explicit_debug(clock, caplog, debug):
+    # 文件日志始终开启 DEBUG，不能把它当作用户主动选择了调试日志。
+    caplog.set_level(ads.logging.DEBUG, logger=ads.__name__)
+    game = AdGame(clock, lb=1, plan=[[Seg(8, "count"), Seg(12, "x"), Seg(math.inf, "x", True)]])
+    nav = ad_nav(game, clock)
+    nav.debug_shots = debug
+    saved = []
+    nav.save_debug = lambda name: saved.append(name)
+    assert nav.run_ads(["lb"]) == []
+    assert game.lb == 0 and len(game.backs) >= 2
+    if debug:
+        assert "ad_before_back" in saved and "ad_after_back" in saved
+    else:
+        assert not saved
+    assert_clean(game)
+
+
 def test_ad_back_too_early_resumes(clock):
     """倒计时没了但奖励还没到手：按返回键弹出「关闭广告？」，点「继续」，过一阵再按才关掉；「关闭」没点过。"""
     plan = [[Seg(8, "count"), Seg(12, "x"), Seg(math.inf, "x", True)]]
@@ -674,7 +692,10 @@ def test_ad_that_cannot_be_closed_restarts_the_game(clock):
         game.ad, game.state = None, "home"
 
     nav = ad_nav(game, clock, restart_app=restart)
+    shots = []
+    nav.debug_shot = shots.append
     assert nav.run_ads(["lb"]) == [AD_JOBS["lb"]]
+    assert shots == ["ad_stuck"]
     assert len(restarts) == 1 and game.state == "home"
     assert game.ad_taps == []
 

@@ -642,7 +642,7 @@ class AdsMixin:
             logger.debug("广告顶部：%s", bar or "（没有文字）")
         if ad.back_shot:  # 调试：按了返回键之后的第一帧
             ad.back_shot = False
-            logger.debug("按返回键之后的画面：%s", self.save_debug("ad_after_back"))
+            logger.debug("按返回键之后的画面：%s", self._save_navigation_shot("ad_after_back"))
         closing = ad_closing(items)
         if closing is not None:
             # 奖励还没到手：点「继续」接着放，过一阵再试
@@ -671,9 +671,9 @@ class AdsMixin:
                 return
         if now - ad.back_at < AD_BACK_GAP_S:
             return
-        debug = logger.isEnabledFor(logging.DEBUG)
+        debug = self.debug_shots
         if debug:  # 调试：按返回键之前的画面（看得出当时提示条是什么样）
-            logger.debug("按返回键之前的画面：%s", self.save_debug("ad_before_back"))
+            logger.debug("按返回键之前的画面：%s", self._save_navigation_shot("ad_before_back"))
         if self._back(ad.game, why):
             ad.back_at, ad.back_shot = now, debug
 
@@ -701,8 +701,8 @@ class AdsMixin:
             return
         if self.restart_app is None:
             raise self._fail(f"广告关不掉（前台 {window}）")
-        logger.warning("广告关不掉（前台 %s），重启游戏", window)
-        self.restart_app()
+        logger.warning("广告关不掉（前台 %s），重启游戏（截图 %s）", window, self.debug_shot("ad_stuck"))
+        self._relaunch()
         self._sleep(3.0)
 
     # ------------------------------------------------------------ 恢复 LIVE BOOST

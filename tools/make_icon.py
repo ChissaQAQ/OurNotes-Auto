@@ -1,5 +1,5 @@
 """把一张图做成软件图标：docs/ui/icon.png（256×256，interface.json 的 icon 与 README 用）
-和 docs/ui/logo.ico（16～256 多尺寸，MFAA 的窗口与托盘图标，组装时复制到 Assets/logo.ico）::
+和 docs/ui/logo.ico（16～256 多尺寸）::
 
     python tools/make_icon.py 图片.png
 

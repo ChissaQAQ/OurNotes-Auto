@@ -3,7 +3,7 @@
 写成几个页面：
 
 - ``data/stats.html``：「统计与成就」窗口（见 :mod:`.stats_window`）里显示的完整页面，打完一局自动刷新；
-- ``data/stats.md``：界面任务「打开统计窗口」的说明（两个界面都把这个文件当说明显示）；
+- ``data/stats.md``：界面任务「打开统计窗口」的说明；
 - ``data/stats_mxu.md``：MXU 设置页「统计与成就」卡片的内容，卡片上按钮的图片是 ``data/stats_button_<记号>.svg``；
 - ``data/stats_live.js``：正在运行的打歌任务在做什么（演奏哪首、等 LB……），统计页每隔几秒读一次、就地更新。
 
@@ -833,8 +833,7 @@ def refresh(
         shots, chores,
     )
     root = d.resolve().parent
-    shortcut = root / stats_window.SHORTCUT
-    release.write_text(d / PAGE_MD, render_md(view, d / PAGE_HTML, _client(root), shortcut if shortcut.exists() else None))
+    release.write_text(d / PAGE_MD, render_md(view, d / PAGE_HTML, _client(root)))
     _write_button(d, stats_page.render_mxu_button())
     release.write_text(d / PAGE_MXU, stats_page.render_mxu_md(view, mxu_buttons(d)))
     page = stats_page.render_html(view)
@@ -1115,11 +1114,6 @@ def _facts(view: View) -> list[tuple[str, str]]:
     return rows
 
 
-REFRESH_HINT = {
-    "MXU": "打开设置再回来可以刷新",
-    "MFAA": "点一下别的任务再点回来可以刷新",
-    "MFAAVALONIA": "点一下别的任务再点回来可以刷新",
-}
 WINDOW_TEXT = "成就徽章、每日局数、各谱面战绩，打完一局自动刷新"
 RECORDS_TEXT = "在日志里列出演奏记录（各难度 AP 过的谱面、打过还没 AP 的谱面、最近 10 局），不操作模拟器。只统计本工具打的局。"
 BACKUP_TEXT = "换包前在「统计与成就」窗口右上角的「备份与恢复」里导出，在新的包里导入就能接着统计（成就也在里面）"
@@ -1146,7 +1140,7 @@ def headline(view: View) -> str:
 
 def md_body(view: View) -> list[str]:
     """累计数据、成就进度、最近解锁、下一个目标、全部成就、更多数据。只用文字、表格和少量 HTML
-    （两个界面都会缓存图片，不放图）。"""
+    （MXU 会缓存图片，不放图）。"""
     t = view.totals
     got = sum(a.id in view.unlocked for a in ACHIEVEMENTS)
     total = len(ACHIEVEMENTS)
@@ -1194,10 +1188,9 @@ def md_body(view: View) -> list[str]:
     return out
 
 
-def render_md(view: View, page: Path, client: str = "", shortcut: Path | None = None) -> str:
-    """界面任务「打开统计窗口」的说明。MXU 设置页有「统计与成就」卡片，这里只放一行总结和怎么打开；
-    MFAA 和命令行放完整的统计，MFAA 加一个打开窗口的链接（``shortcut`` 是包目录里的快捷方式，没有时链接到页面）。"""
-    hint = REFRESH_HINT.get(client, "MFAA 点一下别的任务再点回来、MXU 打开设置再回来可以刷新")
+def render_md(view: View, page: Path, client: str = "") -> str:
+    """MXU 在任务说明中显示摘要和设置页入口，命令行保留完整统计及本地路径。"""
+    hint = "打开设置再回来可以刷新" if client == "MXU" else "重新打开文件可以刷新"
     out = [f"更新于 {_when(view.now)}（每局后更新，{hint}）", ""]
     if client == "MXU":  # MXU 只能打开网址，不放链接和路径
         t = view.totals
@@ -1216,8 +1209,5 @@ def render_md(view: View, page: Path, client: str = "", shortcut: Path | None = 
         return "\n".join(out) + "\n"
     out += md_body(view)
     out += [f"运行这个任务：打开「统计与成就」窗口（{WINDOW_TEXT}），{RECORDS_TEXT}", "", f"{backup_text(view)}。", ""]
-    if client in ("MFAA", "MFAAVALONIA"):
-        out.append(f"[打开统计与成就窗口](<{shortcut}>)" if shortcut else f"[在浏览器里打开完整页面](<{page.resolve()}>)")
-    else:
-        out.append(f"完整页面：{page.resolve()}")
+    out.append(f"完整页面：{page.resolve()}")
     return "\n".join(out) + "\n"

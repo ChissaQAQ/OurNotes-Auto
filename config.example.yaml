@@ -59,9 +59,12 @@ loop:
   song_list: ""              # 歌单：曲目 ID 或曲名，逗号分隔，可加 @难度，如 "100010, 碧天伴走@hard"
   max_plays: 0               # 0 为不限
   challenge: false           # true：打挑战演出（部分活动期间开放，消耗挑战pt），打到 CP 不够一局为止
-  arena: false               # true：打激奏舞台（多人对局，转盘定歌，只打 EXPERT），LB 消耗按 game.lb_cost / lb_auto
+  gekiso: false              # 激奏演出，直接开始自由对战，沿用当前编队，抽选后设置 LB 和难度
+  arena: false               # 激奏舞台，转盘定歌，LB 消耗按 game.lb_cost / lb_auto
   arena_band: current        # 激奏舞台的乐队：current 不换；mygo / avemujica / mewtype / millsage / dumbrock；
                              # rotate：从当前乐队开始按游戏里的顺序每队打 arena_games_per_band 局再换下一队
+                             # selected：只轮换 arena_bands 中的乐队，按游戏顺序从首个选中的乐队开始
+  arena_bands: ""            # 例如 "mygo,mewtype"，指定乐队轮换时至少选一个
   arena_games_per_band: 1
   until_lb_empty: false      # true：打到 LB 用完为止（清体力，需要 game.lb_cost 为 1~5 或 game.lb_auto）
   wait_lb: false             # true：挂机，LB 用完后停在乐队确认页等它恢复到 game.lb_cost 个再接着打，一直运行

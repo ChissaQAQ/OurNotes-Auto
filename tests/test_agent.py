@@ -127,6 +127,7 @@ def test_run_settings_repeat():
         "loop.challenge": "false",
         "loop.trial": "false",
         "loop.arena": "false",
+        "loop.gekiso": "false",
         "game.lb_cost": "null",
         "game.lb_auto": "false",
         "game.lb_refill": "false",
@@ -244,6 +245,7 @@ def test_run_settings_ap():
         "loop.challenge": "false",
         "loop.trial": "false",
         "loop.arena": "false",
+        "loop.gekiso": "false",
         "loop.song_mode": "ap",
         "loop.ap_difficulties": "expert,hard,normal,easy",
         "loop.ap_max_attempts": "3",
@@ -272,6 +274,7 @@ def test_run_settings_challenge():
         "loop.challenge": "true",
         "loop.trial": "false",
         "loop.arena": "false",
+        "loop.gekiso": "false",
         "loop.song_mode": "rotate",
         "game.difficulty": "expert",
         "game.challenge_cost": "200",
@@ -350,6 +353,7 @@ def test_run_settings_arena():
         "loop.challenge": "false",
         "loop.trial": "false",
         "loop.arena": "true",
+        "loop.gekiso": "false",
         "loop.arena_band": "current",
         "game.difficulty": "expert",  # 资源是旧版、没有选项「难度」时（#134）
         "game.lb_cost": "null",
@@ -836,6 +840,50 @@ def _load(rel):
     return json.loads((ROOT / rel).read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize("task,entry", [("arena", "OurNotes_Arena"), ("arena_idle", "OurNotes_ArenaIdle")])
+def test_arena_selected_options(task, entry):
+    from ournotes_auto.nav.screens import ARENA_BANDS
+
+    play = _load("tasks/play.json")
+    visible = next(t["option"] for t in play["task"] if t["entry"] == entry)
+    options = play["option"]
+    picks = ["ArenaBandPicks", "ArenaGamesPerBand"]
+    assert "ArenaBand" in visible
+    assert not set(visible).intersection(picks)
+    modes = {case["name"]: case for case in options["ArenaBand"]["cases"]}
+    selected = modes["selected"]
+    assert selected["option"] == picks
+    assert modes["rotate"]["option"] == ["ArenaGamesPerBand"]
+    for mode in ("current", *ARENA_BANDS):
+        assert not modes[mode].get("option")
+    attach = {**ATTACH, **selected["pipeline_override"]["OurNotesParam"]["attach"], "arena_games_per_band": 2}
+    bands = options["ArenaBandPicks"]
+    assert bands["type"] == "checkbox" and bands["default_case"] == [] and bands["min_count"] == 1
+    assert [c["name"] for c in bands["cases"]] == list(ARENA_BANDS)
+    defaults = _load("resource/pipeline/ournotes.json")["OurNotesParam"]["attach"]
+    for case in bands["cases"]:
+        key = f"arena_pick_{case['name']}"
+        assert defaults[key] is False
+        assert case["pipeline_override"]["OurNotesParam"]["attach"] == {key: True}
+    with pytest.raises(ParamError, match="至少选择一个乐队"):
+        run_settings(task, attach)
+    attach.update(arena_pick_millsage=True, arena_pick_avemujica=True)
+    settings = run_settings(task, attach)
+    assert settings["loop.arena_bands"] == "avemujica,millsage"
+    assert settings["loop.arena_games_per_band"] == "2"
+    for mode in ("current", "rotate", *ARENA_BANDS):
+        assert "loop.arena_bands" not in run_settings(task, {**attach, "arena_band": mode})
+
+
+def test_gekiso_settings_ignore_ranked_bands_and_refill():
+    attach = {**ATTACH, "arena_band": "selected", "arena_difficulty": "normal", "lb_cost": 0, "lb_refill": True}
+    sets = run_settings("gekiso", attach)
+    assert sets["loop.gekiso"] == "true" and sets["loop.arena"] == "false"
+    assert sets["game.difficulty"] == "normal" and sets["game.lb_cost"] == "0"
+    assert "loop.arena_band" not in sets and sets.get("game.lb_refill", "false") == "false"
+    assert run_settings("gekiso", {**attach, "lb_cost": "auto"})["game.lb_auto"] == "true"
+
+
 def test_interface_tasks_match_agent():
     """界面任务 → pipeline 入口 → agent 任务名 → 默认参数能生成命令行，选项只写 OurNotesParam 里已有的键。"""
     from ournotes_auto import release
@@ -847,7 +895,7 @@ def test_interface_tasks_match_agent():
         part = _load(rel)
         tasks += part.get("task", [])
         options.update(part.get("option", {}))
-    # MXU 设置页的「版本状态」卡片：没有可选项、只显示说明，不写任何参数，也不在全局选项里（MFAA 不显示）
+    # MXU 设置页的「版本状态」卡片：没有可选项、只显示说明，不写任何参数，也不在全局选项里
     card = options.pop(release.UPDATE_OPTION)
     assert card["cases"] == [] and "pipeline_override" not in card and release.UPDATE_OPTION not in interface["global_option"]
     assert all(release.UPDATE_OPTION not in task.get("option", []) for task in tasks)
@@ -909,8 +957,6 @@ def _record(level, msg):
 
 
 def test_ui_formatter():
-    assert UiFormatter("MFAAVALONIA").format(_record(logging.WARNING, "a\nb")) == "warn:a\nwarn:b"
-    assert UiFormatter("MFAAVALONIA").format(_record(logging.ERROR, "x")) == "err:x"
     assert UiFormatter("MXU").format(_record(logging.INFO, "<1>")) == "<span>&lt;1&gt;</span>"
     assert UiFormatter("MXU").format(_record(logging.ERROR, "x")) == '<span style="color:crimson;">x</span>'
     assert UiFormatter("").format(_record(logging.INFO, "hi")).endswith(" I hi")
@@ -920,7 +966,7 @@ def test_ui_image_line():
     """截图日志：MXU 显示成图片（路径相对于程序目录），别的界面不显示。"""
     record = logging.LogRecord(IMAGE_LOGGER, logging.INFO, __file__, 1, "%s", ("data/recruit/a&b.jpg",), None)
     assert UiFormatter("MXU").format(record) == '<img src="data/recruit/a&amp;b.jpg" style="max-width:480px;width:100%;" />'
-    for client, shown in (("MXU", True), ("MFAAVALONIA", False), ("", False)):
+    for client, shown in (("MXU", True), ("", False)):
         ui = setup_logging(None, client=client)
         try:
             assert bool(ui.filter(record)) == shown, client

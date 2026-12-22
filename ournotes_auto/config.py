@@ -259,6 +259,10 @@ class ChartsConfig:
 class LoopConfig:
     """全自动循环（界面导航）参数。"""
 
+    @property
+    def multiplayer(self) -> bool:
+        return self.arena or self.gekiso
+
     # current：打当前选中曲目；random：每次随机选曲；ap：全曲 AP 补完；
     # ap_first：在 game.difficulty（或 ap_first_difficulties）里优先打没 AP 的歌，没有了再随机（挑战演出时轮流打）；
     # list：按 song_list 依次打；rotate：挑战演出的几首歌轮流打（只用于挑战演出，挑战演出只能用 current / rotate / ap_first）
@@ -271,9 +275,11 @@ class LoopConfig:
     trial: bool = False  # 试炼演出，从「试炼乐曲」进入，消耗 LB
     # 打激奏舞台（多人对局，转盘定歌，打 game.difficulty）而不是自由演出；LB 消耗同自由演出（game.lb_cost / lb_auto），不能用跳过
     arena: bool = False
+    gekiso: bool = False  # 激奏演出：自由对战，沿用当前编队，不计段位分
     # 激奏舞台选哪个乐队：current 不换；mygo / avemujica / mewtype / millsage / dumbrock 指定一个；
     # rotate 从当前乐队开始按游戏里的顺序每队打 arena_games_per_band 局再换下一队
     arena_band: str = "current"
+    arena_bands: str = ""  # selected 指定乐队轮换，逗号分隔，按游戏顺序
     arena_games_per_band: int = 1
     # 打到 LB 用完为止（需要 game.lb_cost 为 1~5 或 game.lb_auto；用完后不再改为消耗 0 继续）
     until_lb_empty: bool = False

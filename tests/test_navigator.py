@@ -15,7 +15,7 @@ import pytest
 from ournotes_auto import sources
 from ournotes_auto.config import Config
 from ournotes_auto.nav import navigator
-from ournotes_auto.nav.arena import ARENA_OPTIONS_TAP_S, ARENA_OPTIONS_WAIT_S, rank_up_like
+from ournotes_auto.nav.arena import ARENA_OPTIONS_TAP_S, ARENA_OPTIONS_WAIT_S
 from ournotes_auto.nav.jacket import JacketMatcher
 from ournotes_auto.nav.lang import localize
 from ournotes_auto.nav.navigator import GameNavigator
@@ -31,6 +31,7 @@ from ournotes_auto.nav.screens import (
     SELECT_TITLE_ROI,
     LbDrink,
     Screen,
+    arena_rank_change,
     classify,
     in_roi,
 )
@@ -41,6 +42,7 @@ from ournotes_auto.runner import (
     ArenaMissed,
     ArenaNoMatch,
     CpExhausted,
+    GameDateChanged,
     GameUpdateRequired,
     LbExhausted,
     NavigationError,
@@ -453,6 +455,90 @@ def test_start_arena_song_title_fallback(monkeypatch, jackets):
     assert nav._jackets is None if jackets == "broken" else nav._jackets is matcher
 
 
+class GekisoGame(FakeGame):
+    """国际服自由对战实测的按钮位置。匹配转场时可能短暂只剩乐队确认标题。"""
+
+    def read(self, frame, roi=None):
+        if frame == "gekiso_select":
+            return [OcrItem(225, 23, 93, 28, "乐曲选择"), OcrItem(769, 648, 75, 23, "直接开始")]
+        if frame == "gekiso_band":
+            return [
+                OcrItem(225, 23, 92, 28, "乐队确认"), OcrItem(136, 603, 84, 24, "直接开始"),
+                OcrItem(656, 645, 98, 28, "寻找房间"), OcrItem(902, 645, 98, 28, "创建房间"),
+                OcrItem(1132, 645, 96, 28, "自由对战"),
+            ]
+        if frame == "gekiso_fade":
+            self.state = "arena_difficulty"
+            return [OcrItem(228, 26, 88, 24, "乐队确认")]
+        return super().read(frame, roi)
+
+
+def gekiso_nav(monkeypatch, game):
+    cfg = Config()
+    cfg.loop.gekiso = True
+    cfg.game.lb_cost = 0
+    nav = GameNavigator(cfg, game, game, game, settle_s=0)
+    nav.save_debug = lambda *args: None
+    fake_clock(monkeypatch, nav)
+    return nav
+
+
+def test_gekiso_match_and_prepare_lb(monkeypatch):
+    game = GekisoGame("live_top")
+    nav = gekiso_nav(monkeypatch, game)
+    monkeypatch.setitem(TRANSITIONS, "live_top", [((1141, 490), "gekiso_select")])
+    monkeypatch.setitem(TRANSITIONS, "gekiso_select", [((806, 659), "gekiso_band")])
+    monkeypatch.setitem(TRANSITIONS, "gekiso_band", [((1180, 659), "gekiso_fade")])
+    calls = []
+    nav.set_lb_cost = lambda cost, **kw: calls.append((game.state, cost))
+    nav.ensure_band_confirm()
+    assert nav.start_arena().title
+    assert calls == [("arena_difficulty", 0)]
+    assert [state for state, _ in game.taps] == ["live_top", "gekiso_select", "gekiso_band"]
+    assert nav._lb_screen is Screen.ARENA_DIFFICULTY
+    game.state = "gekiso_select"
+    nav.leave_result()
+    assert len(game.taps) == 3
+
+
+def test_gekiso_does_not_match_from_free_or_ranked(monkeypatch):
+    for state in ("arena_top", "band_confirm"):
+        game = GekisoGame(state)
+        nav = gekiso_nav(monkeypatch, game)
+        with pytest.raises(NavigationError, match="自由对战"):
+            nav.start_arena()
+        assert not game.taps
+
+
+@pytest.mark.parametrize("arena", [True, False])
+def test_other_tasks_leave_gekiso(monkeypatch, arena):
+    game = GekisoGame("gekiso_band")
+    nav = make_nav(game, game, game, arena=arena)
+    fake_clock(monkeypatch, nav)
+    monkeypatch.setitem(TRANSITIONS, "gekiso_band", [((56, 40), "gekiso_select")])
+    monkeypatch.setitem(TRANSITIONS, "gekiso_select", [((56, 40), "live_top")])
+    monkeypatch.setitem(TRANSITIONS, "live_top", [((1141, 349), "arena_top"), ((870, 349), "band_confirm")])
+    nav.ensure_band_confirm()
+    assert game.state == ("arena_top" if arena else "band_confirm")
+    assert [state for state, _ in game.taps] == ["gekiso_band", "gekiso_select", "live_top"]
+
+
+def test_gekiso_failed_lb_stops_next_match(monkeypatch):
+    game = GekisoGame("arena_difficulty")
+    nav = gekiso_nav(monkeypatch, game)
+
+    def fail(*args, **kwargs):
+        raise NavigationError("没有读到 LB")
+
+    nav.set_lb_cost = fail
+    nav.look()
+    nav._gekiso_lb()
+    game.state = "gekiso_band"
+    with pytest.raises(ArenaMissed, match="停止匹配"):
+        nav.start_arena()
+    assert not game.taps
+
+
 FAIL_POPUPS = ("arena_match_failed", "arena_match_error")
 
 
@@ -736,16 +822,50 @@ def test_arena_rank_up_unread_tier(monkeypatch):
     assert saved == ["arena_rank_up_guess"]
 
 
-def test_rank_up_like():
+@pytest.mark.parametrize("down", [True, False])
+@pytest.mark.parametrize("badge", [True, False])
+def test_arena_rank_change_one_or_no_badge(monkeypatch, down, badge):
+    # 实机白金降黄金、黄金升白金时只认到 GOLD。完全读不出徽章时走延迟兜底。
+    title = OcrItem(293, 111, 688, 110, "RANK DOWN") if down else OcrItem(381, 103, 516, 124, "RANK UP")
+    items = [title, OcrItem(624, 471, 25, 26, "V")]
+    if badge:
+        items.append(OcrItem(758 if down else 464, 508, 47, 18, "GOLD"))
+    rank = Screen.ARENA_RANK_DOWN if down else Screen.ARENA_RANK_UP
+    assert classify(items) is (rank if badge else Screen.UNKNOWN)
+    monkeypatch.setitem(TRANSITIONS, "rank_change", [((640, 600), "arena_result")])
+    game = FakeGame("rank_change")
+    game.read = lambda frame, roi=None: items if frame == "rank_change" else load_items(frame)
+    nav = make_nav(game, game, game)
+    fake_clock(monkeypatch, nav)
+    saved = []
+    nav.save_debug = lambda name, *a: saved.append(name)
+    out = nav.read_arena_result()
+    assert (out.placement, out.counts.counts) == (2, TOTALS)
+    assert [s for s, _ in game.taps][:2] == ["rank_change", "arena_result"]
+    assert saved == ([] if badge else [f"{rank.name.lower()}_guess"])
+
+
+@pytest.mark.parametrize("text", ["OK", "购买", "星钻", "SCORE"])
+def test_rank_down_rejects_other_overlays(text):
+    items = [
+        OcrItem(293, 111, 688, 110, "RANK DOWN"),
+        OcrItem(758, 508, 47, 18, "GOLD"),
+        OcrItem(10, 20, 60, 30, text),
+    ]
+    assert arena_rank_change(items) is None
+    assert classify(items) is not Screen.ARENA_RANK_DOWN
+
+
+def test_arena_rank_change():
     """当成段位提升的条件：上半部有 RANK UP、没有 OK；羁绊等级的 RANK UP（有 OK）、结算页、T.G.W CARD 页
     （下面有「RANK UP까지」的进度文字）不算。"""
     rank_up = load_items("arena_rank_up")
-    assert rank_up_like(rank_up)
-    assert not rank_up_like(load_items("band_rank_up"))
-    assert not rank_up_like(load_items("rank_up"))
-    assert not rank_up_like(load_items("result"))
-    assert not rank_up_like(load_items("ko_tgw_card"))
-    assert not rank_up_like([*rank_up, OcrItem(600, 400, 80, 30, "星钻")])
+    assert arena_rank_change(rank_up)
+    assert not arena_rank_change(load_items("band_rank_up"))
+    assert not arena_rank_change(load_items("rank_up"))
+    assert not arena_rank_change(load_items("result"))
+    assert not arena_rank_change(load_items("ko_tgw_card"))
+    assert not arena_rank_change([*rank_up, OcrItem(600, 400, 80, 30, "星钻")])
 
 
 def test_bond_up_after_result():
@@ -787,7 +907,7 @@ def test_unknown_debug_is_bounded_and_preserves_error(tmp_path, monkeypatch):
 
 
 def test_unknown_ok_popup_is_dismissed():
-    """认不出、只有 OK 的弹窗：点 OK 继续，存一张截图。"""
+    """认不出、只有 OK 的弹窗：正常点掉时只记文字。"""
     game = FakeGame("daily_pass_pt")
     nav = make_nav(game, game, game)
     saved = []
@@ -795,7 +915,7 @@ def test_unknown_ok_popup_is_dismissed():
     nav.ensure_band_confirm()
     assert game.state == "band_confirm"
     assert [s for s, _ in game.taps][:2] == ["daily_pass_pt", "home"]
-    assert saved == ["ok_popup"]
+    assert saved == []
 
 
 def test_birthday_is_skipped():
@@ -2313,6 +2433,20 @@ def test_jackets_loaded_in_background():
     assert GameNavigator(Config(), None, None, None).jackets is None
 
 
+def test_date_change_on_live_start(monkeypatch):
+    game = FakeGame("band_confirm")
+    nav = make_nav(game, game, game)
+    nav.save_debug = lambda *args: pytest.fail("正常换日不应留图")
+    with monkeypatch.context() as m:
+        m.setitem(TRANSITIONS, "band_confirm", [((1140, 648), "date_change")])
+        with pytest.raises(GameDateChanged):
+            nav.start_live()
+    assert game.state == "title"
+    nav.ensure_band_confirm()
+    nav.start_live()
+    assert game.state == "loading"
+
+
 def test_relogin_after_date_change():
     """日期变更 → 标题 → 登录奖励 → 获得奖励 → 公告 → 主界面 → 演出首页 → 乐曲选择 → 乐队确认。"""
     game = FakeGame("date_change")
@@ -2356,6 +2490,97 @@ def test_ensure_in_game_from_title():
     nav = make_nav(game, game, game)
     assert nav.ensure_in_game() == navigator.Screen.HOME
     assert [s for s, _ in game.taps] == ["title", "login_bonus", "reward", "notice"]
+
+
+class EventPromoGame(FakeGame):
+    """活动宣传图的实测文字位置和关闭按钮。点宣传图本身会进入活动页面。"""
+
+    def __init__(self, width=1280, close=(1072, 109), color=(60, 130, 200)):
+        super().__init__("event_promo")
+        self.size = (width, width * 9 // 16)
+        self.items = [
+            OcrItem(265, 540, 185, 50, "活动举办中！"),
+            OcrItem(744, 533, 321, 55, "成员&留影登场！"),
+            OcrItem(918, 492, 99, 36, "活动奖励"),
+        ]
+        x, y = close
+        self.image = np.zeros((720, 1280, 3), np.uint8)
+        self.image[y:720-y, 1280-x:x] = color
+        cv2.circle(self.image, close, 26, (150, 88, 74), -1)
+        for dy in (-11, 11):
+            cv2.line(self.image, (x - 11, y - dy), (x + 11, y + dy), (255, 255, 255), 6)
+
+    def grab(self):
+        if self.state == "event_promo":
+            return cv2.resize(self.image, self.size), 0.0
+        return super().grab()
+
+    def read(self, frame, roi=None):
+        return self.items if self.state == "event_promo" else super().read(frame, roi)
+
+
+@pytest.mark.parametrize("width", [960, 1280, 1920])
+@pytest.mark.parametrize("route", ["ensure_in_game", "go_home", "ensure_band_confirm"])
+def test_event_promo_only_taps_close(monkeypatch, route, width):
+    game = EventPromoGame(width)
+    monkeypatch.setitem(TRANSITIONS, "event_promo", [((1072, 109), "home")])
+    nav = make_nav(game, game, game)
+    fake_clock(monkeypatch, nav)
+    getattr(nav, route)()
+    assert game.state == ("band_confirm" if route == "ensure_band_confirm" else "home")
+    assert tapped(game, (1072, 109), radius=2) == ["event_promo"]
+    assert [s for s, _ in game.taps].count("event_promo") == 1
+
+
+@pytest.mark.parametrize("width", [960, 1280, 1920])
+@pytest.mark.parametrize("close,color", [
+    ((1020, 145), (255, 255, 255)),
+    ((1072, 109), (20, 35, 65)),
+    ((1125, 84), (125, 60, 215)),
+])
+def test_event_promo_finds_moved_cross_without_text(width, close, color):
+    game = EventPromoGame(width, close, color)
+    game.items = []
+    nav = make_nav(game, game, game)
+    screen, items = nav.look()
+    assert screen is Screen.EVENT_PROMO
+    assert nav._common_step(screen, items)
+    assert tapped(game, close, radius=2) == ["event_promo"]
+
+
+def test_event_promo_ignores_reward_text_and_forgets_old_button(monkeypatch):
+    game = EventPromoGame(close=(1020, 145))
+    game.items = load_items("reward")
+    monkeypatch.setitem(TRANSITIONS, "event_promo", [((1020, 145), "home")])
+    nav = make_nav(game, game, game)
+    fake_clock(monkeypatch, nav)
+    nav.go_home()
+    assert game.state == "home" and len(game.taps) == 1
+    assert tapped(game, (1020, 145), radius=2) == ["event_promo"]
+    assert nav._promo_close is None
+
+
+@pytest.mark.parametrize("other", ["no_button", "no_cross", "no_panel", "plus", "wrong_position"])
+def test_event_promo_rejects_unrelated_screens(other):
+    game = EventPromoGame()
+    if other == "no_button":
+        game.image.fill(255)
+    elif other == "no_cross":
+        cv2.circle(game.image, (1072, 109), 24, (150, 88, 74), -1)
+        cv2.circle(game.image, (1072, 109), 4, (255, 255, 255), -1)
+    elif other == "no_panel":
+        button = game.image[80:139, 1043:1102].copy()
+        game.image.fill(0)
+        game.image[80:139, 1043:1102] = button
+    elif other == "plus":
+        cv2.circle(game.image, (1072, 109), 24, (150, 88, 74), -1)
+        cv2.drawMarker(game.image, (1072, 109), (255, 255, 255), cv2.MARKER_CROSS, 22, 6)
+    else:
+        game.image = np.roll(game.image, 380, axis=1)
+    nav = make_nav(game, game, game)
+    screen, items = nav.look()
+    assert screen is Screen.UNKNOWN
+    assert not nav._common_step(screen, items) and not game.taps
 
 
 def test_ensure_in_game_closes_exchange_notice(monkeypatch):
@@ -2856,15 +3081,17 @@ def recover_nav(monkeypatch, game, front=True):
     ],
 )
 def test_unknown_still_screen_taps_to_recover(monkeypatch, extra, target):
-    """认不出的画面停住 RECOVER_S 就先点一下试试（关闭、取消、下一步，都没有就点下方空白处），恢复了就接着走，
-    不等到 FROZEN_S 重启游戏、也不报错停下。"""
+    """关闭、取消稳定 2 秒即可点，下一步、空白处等主体稳定 6 秒。"""
     game = UnknownPopup(extra, target)
     nav, now = recover_nav(monkeypatch, game)
     nav.restart_app = lambda: pytest.fail("不该重启游戏")
     start = now[0]
     assert nav.ensure_in_game() == navigator.Screen.HOME
     assert game.taps == [("intro_card", target)]
-    assert navigator.RECOVER_S <= game.times[0] - start < navigator.RECOVER_S + 3
+    if extra and extra[0][-1] in ("关闭", "取消"):
+        assert 2 <= game.times[0] - start <= 3
+    else:
+        assert 6 <= game.times[0] - start <= 8
 
 
 @pytest.mark.parametrize(
@@ -2872,14 +3099,15 @@ def test_unknown_still_screen_taps_to_recover(monkeypatch, extra, target):
     [
         (((300, 600, 80, 30, "星钻"),), True),  # 可能点到用星钻上：不点空白处
         (((1060, 640, 80, 30, "下一步"), (300, 600, 80, 30, "购买")), True),
-        (((500, 650, 200, 30, "NOW LOADING"),), True),
+        (((500, 650, 200, 30, "支付"),), True),
         ((), False),  # 游戏不在前台（模拟器桌面）
     ],
 )
 def test_unknown_still_screen_unsafe_to_tap(monkeypatch, extra, front):
-    """画面上有购买、星钻这类字（又没有关闭、取消）、在加载、或者游戏不在前台时不点，照旧到 FROZEN_S 停下。"""
+    """购买、星钻、支付或游戏不在前台时，不试点也不返回。"""
     game = UnknownPopup(extra)
     nav, now = recover_nav(monkeypatch, game, front)
+    nav.press_back = lambda: pytest.fail("不应返回")
     start = now[0]
     with pytest.raises(ScreenFrozen, match="没有变化"):
         nav.ensure_in_game()
@@ -2897,6 +3125,227 @@ def test_unknown_still_screen_recover_taps_are_limited(monkeypatch):
     for i, t in enumerate(game.times, 1):
         assert navigator.RECOVER_S * i <= t - start < navigator.RECOVER_S * i + 3
     assert navigator.FROZEN_S <= now[0] - start < navigator.FROZEN_S + 5
+
+
+@pytest.mark.parametrize("route", ["ensure_in_game", "go_home"])
+@pytest.mark.parametrize("graphic", [False, True])
+def test_recover_close_ignores_animated_background(monkeypatch, route, graphic):
+    target = (986, 233)  # 不符合宣传图的布局
+    game = UnknownPopup(() if graphic else ((956, 218, 60, 30, "关闭"),), target)
+    game.moving = True
+    if graphic:
+        icon = EventPromoGame(close=target).image
+
+        def grab():
+            frame, _ = FrozenGame.grab(game)
+            frame = cv2.resize(frame, (1280, 720))
+            frame[200:266, 953:1019] = icon[200:266, 953:1019]
+            return frame, 0.0
+
+        game.grab = grab
+    nav, now = recover_nav(monkeypatch, game)
+    start = now[0]
+    getattr(nav, route)()
+    assert game.taps == [("intro_card", target)]
+    assert 2 <= game.times[0] - start <= 3
+
+
+def test_launch_logo_skips_recovery_until_title(monkeypatch):
+    """回放启动约 5 秒后开始识图、30 秒进入标题画面的情况。"""
+    game = UnknownPopup()
+    nav, now = recover_nav(monkeypatch, game)
+    nav.launch_started_at = now[0] - 5
+    nav.save_debug = nav.press_back = lambda *args: pytest.fail("启动中不应留图或返回")
+    for _ in range(25):
+        nav._common_step(*nav.look())
+        now[0] += 1
+    assert not game.taps
+    game.state = "title"
+    assert nav.look()[0] is navigator.Screen.TITLE and nav.launch_started_at is None
+    # 标题出现后不再等待启动保护期，正常处理随后弹出的关闭按钮。
+    game.state = "intro_card"
+    game.extra = [OcrItem(956, 218, 60, 30, "关闭")]
+    game.target = (986, 233)
+    for _ in range(3):
+        nav._common_step(*nav.look())
+        now[0] += 1
+    assert game.state == "home" and len(game.taps) == 1
+
+
+def test_restart_grace_blocks_generic_close_for_35_seconds(monkeypatch):
+    game = UnknownPopup([(956, 218, 60, 30, "关闭")], (986, 233))
+    nav, now = recover_nav(monkeypatch, game)
+    nav.restart_app = lambda: None
+    nav.save_debug = nav.press_back = lambda *args: pytest.fail("不应留图或返回")
+    nav._common_step(*nav.look())
+    nav._relaunch()
+    start = now[0]
+    for _ in range(35):
+        nav._common_step(*nav.look())
+        now[0] += 1
+    assert game.taps == []
+    for _ in range(3):
+        nav._common_step(*nav.look())
+        now[0] += 1
+    assert game.times == [start + 37]
+
+
+def test_launch_grace_keeps_stuck_watchdog_and_error_shot(monkeypatch):
+    game = StuckGame("intro_card", again=True)
+    nav, now = recover_nav(monkeypatch, game)
+    start = nav.launch_started_at = now[0]
+    nav.restart_app = game.restart
+    shots = []
+    nav.save_debug = lambda name: shots.append((name, now[0] - start))
+    for _ in range(39):
+        nav._common_step(*nav.look())
+        now[0] += 1
+    assert game.restarts == [start + 38]
+    assert shots == [("unknown", 38)]
+    assert nav.launch_started_at == start + 38
+    nav._fail("任务失败")
+    assert shots[-1] == ("unknown", 39)
+
+
+def test_back_resolves_popup_without_saving(monkeypatch):
+    game = UnknownPopup(target=(0, 0))
+    nav, now = recover_nav(monkeypatch, game)
+    nav.save_debug = lambda *args: pytest.fail("及时恢复不应保存截图")
+    nav.press_back = lambda: setattr(game, "state", "home")
+    for _ in range(13):
+        nav._common_step(*nav.look())
+        now[0] += 1
+    assert nav.look()[0] is navigator.Screen.HOME and nav._recovery is None
+
+
+def test_recover_animated_border_and_back_once(monkeypatch):
+    game = UnknownPopup(target=(0, 0))
+
+    def grab():
+        frame, _ = FrozenGame.grab(game)
+        frame[:15] = game.grabs % 2 * 200
+        frame[30:35, 70:75] = game.grabs % 2 * 200
+        return frame, 0.0
+
+    game.grab = grab
+    nav, now = recover_nav(monkeypatch, game)
+    start = now[0]
+    backs, shots = [], []
+    nav.press_back = lambda: backs.append(now[0] - start)
+    nav.save_debug = lambda name: shots.append((name, now[0] - start))
+    for _ in range(36):
+        nav._common_step(*nav.look())
+        now[0] += 1
+    assert game.times == [start + 6]
+    assert backs == [12]
+    assert shots == [("unknown", 25)]
+
+
+@pytest.mark.parametrize("text", ["NOW LOADING", "SCORE", "正在匹配"])
+def test_protected_unknown_never_recovers(monkeypatch, text):
+    game = UnknownPopup(((40, 60, 120, 30, text), (1120, 80, 70, 30, "关闭")))
+    nav, now = recover_nav(monkeypatch, game)
+    nav.restart_app = nav.press_back = lambda: pytest.fail("保护期间不能重启或返回")
+    for _ in range(24):
+        nav._common_step(*nav.look())
+        now[0] += 3
+    assert not game.taps
+
+
+def test_recover_flickering_button_and_moving_body(monkeypatch):
+    game = UnknownPopup()
+    game.moving = True
+    nav, now = recover_nav(monkeypatch, game)
+    nav.press_back = lambda: pytest.fail("页面仍在变化")
+    for i in range(20):
+        game.extra = [OcrItem(900 + 120 * (i % 2), 110, 60, 30, "关闭")]
+        nav._common_step(*nav.look())
+        now[0] += 1
+    assert not game.taps
+
+
+def test_recovery_remembers_payment_even_if_ocr_drops_it(monkeypatch):
+    game = UnknownPopup(((480, 120, 120, 30, "确认支付"), (610, 640, 60, 30, "OK")))
+    nav, now = recover_nav(monkeypatch, game)
+    nav.press_back = lambda: pytest.fail("支付弹窗不能返回")
+    for _ in range(20):
+        nav._common_step(*nav.look())
+        game.extra.clear()
+        now[0] += 1
+    assert not game.taps
+
+
+def test_recovery_never_blind_taps_after_close_disappears(monkeypatch):
+    game = UnknownPopup(((1150, 80, 60, 30, "关闭"),))
+    nav, now = recover_nav(monkeypatch, game)
+    for _ in range(15):
+        nav._common_step(*nav.look())
+        if game.taps:
+            game.extra.clear()
+        now[0] += 1
+    assert game.taps == [("intro_card", (1180, 95))]
+
+
+def test_recovery_back_and_screenshot_failures_are_bounded(monkeypatch):
+    game = UnknownPopup(target=(0, 0))
+    nav, now = recover_nav(monkeypatch, game)
+    calls = []
+
+    def fail(*args):
+        calls.append(args)
+        raise OSError("unavailable")
+
+    nav.save_debug = nav.press_back = fail
+    for _ in range(33):
+        nav._common_step(*nav.look())
+        now[0] += 1
+    assert calls == [(), ("unknown",)]
+    assert game.taps == [("intro_card", navigator.TAP_RECOVER)]
+
+
+def test_restart_limit_survives_brief_home(monkeypatch):
+    game = StuckGame("intro_card", again=True)
+    nav, now = frozen_nav(monkeypatch, game)
+    nav.restart_app = game.restart
+    for _ in range(navigator.MAX_RESTARTS):
+        nav.look()
+        now[0] += navigator.FROZEN_S
+        nav.look()
+        game.state = "home"
+        nav.look()
+        game.state = "intro_card"
+    nav.look()
+    now[0] += navigator.FROZEN_S
+    with pytest.raises(ScreenFrozen):
+        nav.look()
+    assert len(game.restarts) == navigator.MAX_RESTARTS
+    game.state = "home"
+    nav.look()
+    now[0] += navigator.RESTART_RESET_S
+    nav.look()
+    assert nav._restarts == 0
+
+
+@pytest.mark.parametrize("arena", [False, True])
+def test_result_recovery_after_live_clear(monkeypatch, arena):
+    game = UnknownPopup(((1150, 80, 60, 30, "关闭"),), (1180, 95))
+    game.state = "live_clear"
+    nav, now = recover_nav(monkeypatch, game)
+
+    def tap(x, y):
+        if game.state == "live_clear":
+            game.state = "intro_card"
+        else:
+            UnknownPopup.tap(game, x, y)
+            if game.state == "home":
+                game.state = "result"
+
+    game.tap = tap
+    nav._read_result_page = lambda *a: TOTALS
+    start = now[0]
+    counts = nav.read_arena_result(timeout_s=20).counts if arena else nav.read_result(timeout_s=20)
+    assert counts == TOTALS and game.taps == [("intro_card", (1180, 95))]
+    assert 2 <= game.times[0] - start <= 5
 
 
 def test_read_result_does_not_tap_still_screen(monkeypatch):

@@ -646,6 +646,8 @@ class StoryMixin:
                     return None
                 self.tap(center(entry), "活动")
                 tapped = time.monotonic()
+            elif screen is Screen.UNKNOWN and self._recover(items, close_only=True):
+                continue
             elif tapped is not None and time.monotonic() - tapped > 15:
                 break
         logger.info("活动故事：没能打开活动页，或活动页上没有「活动故事」")
@@ -847,4 +849,6 @@ class StoryMixin:
                     menu_at = now
             elif has_confirm(items):
                 raise self._fail(f"看{label}时出现认不出的弹窗（没有点）")
+            elif screen is Screen.UNKNOWN:
+                self._recover(items, close_only=True)
         raise self._fail(f"{label} {EPISODE_TIMEOUT_S:.0f}s 内没有看完")

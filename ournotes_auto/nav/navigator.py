@@ -15,7 +15,7 @@
 
 活动期间羁绊页只有「下一步」，后面还有（第一次）活动故事解锁 -[关闭]-> 获得活动pt达成奖励 -[OK]->
 活动结算页（活动pt），它和平时的羁绊页一样有「再次演出」。以后的活动可能还会多出别的页面：离开结算页时
-看到「下一步」就点；认不出、画面又一直不动时直接停下（见 :data:`FROZEN_S`），不再反复重试。
+看到「下一步」就点。未知画面先尝试关闭，仍无进展时限制次数重启游戏。
 
 每天游戏日期变更时弹窗要求回到标题画面::
 
@@ -46,7 +46,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from concurrent.futures import Future
 from pathlib import Path
@@ -60,7 +60,7 @@ from ..humanize import Humanizer
 from ..player.guard import load_template, pause_visible
 from ..records import Chore, RecordStore, game_day
 from ..result_reader import OcrItem, ResultCounts, merge, parse_int, parse_totals
-from ..runner import GameUpdateRequired, LbExhausted, NavigationError, ScreenFrozen, ServerMaintenance, SongLabel
+from ..runner import GameDateChanged, GameUpdateRequired, LbExhausted, NavigationError, ScreenFrozen, ServerMaintenance, SongLabel
 from .jacket import JacketMatcher, crop_jacket
 from .ocr import MaaOcr
 from .screens import (
@@ -79,6 +79,7 @@ from .screens import (
     NEXT_ROI,
     NOTIFY_LOGO_Y,
     OK_POPUP_ROI,
+    PLAY_SCORE_ROI,
     RECOVER_BLOCK,
     RELOGIN_SCREENS,
     RESULT_COMBO_ROI,
@@ -91,6 +92,7 @@ from .screens import (
     LbRows,
     Rect,
     Screen,
+    GEKISO_DIRECT_ROI,
     arena_failed_like,
     arena_guess,
     band_confirm_song,
@@ -120,6 +122,7 @@ from .screens import (
     sdk_scale,
     skip_button,
     skip_left,
+    story_title,
     title_startable,
     trial_popup_close,
 )
@@ -134,7 +137,7 @@ from .arena import (
     ArenaMixin,
 )
 from .challenge import BTN_CP_CANCEL, CP_CANCEL_ROI, EVENT_LIVE_SCREENS, ChallengeMixin
-from .daily import DailyMixin
+from .daily import DailyMixin, page_title
 from .song_select import (
     BTN_BAND_BACK,
     BTN_DIFFICULTY,
@@ -158,6 +161,7 @@ BTN_OPTIONS_CANCEL = (499, 612)
 BTN_NEXT = (1088, 660)  # 结算：下一步
 BTN_AGAIN = (1104, 660)  # 结算：再次演出
 BTN_CLOSE = (640, 652)  # 达成奖励列表：关闭
+EVENT_PROMO_CLOSE_ROI = (920, 40, 290, 180)  # 居中宣传图的右上角，允许弹窗大小变化
 BTN_TOGGLE_TIMING = (1212, 396)  # 结算：⇄ 切换 FAST/SLOW
 BTN_LB_OK = (640, 658)
 BTN_LB_COST = (920, 665)  # 乐队确认页：消耗LB（打开 LIVE BOOST消耗设置）
@@ -225,15 +229,19 @@ APP_CHECK_S = 30.0
 # 认不出（或以为还在播动画）的画面这么久一点没变，就是停在了没见过的页面或弹窗上，干等不会变（比 APP_CHECK_S 长，
 # 闪退后的桌面先由 _check_app 处理）。模拟器截图没有噪声，停住的画面逐像素相同；动画、转圈的缩略图会变几十上百。
 # 认出了的画面点了 FROZEN_TAPS 次以上、这么久一点没变（点的位置不对，或者游戏不响应）也算（标题画面另有 TITLE_STUCK_S）
-FROZEN_S = 60.0
+FROZEN_S = 38.0
 FROZEN_THUMB = (160, 90)
 FROZEN_DIFF = 4
 FROZEN_TAPS = 3
-# 认不出的画面停住了先试着点一下恢复：每停住 RECOVER_S 点一次，最多 RECOVER_TAPS 次，还不行到 FROZEN_S 照常重启游戏。
-# 先找 RECOVER_BUTTONS 里的按钮（文字完全相等）；没有时点「下一步」、再没有点下方空白处 TAP_RECOVER，这两种只在画面上
-# 没有 RECOVER_BLOCK（见 screens.py）里的字时点（可能点到购买、用星钻、消耗道具上）。要能确认游戏在前台才点（不点到模拟器桌面上）
-RECOVER_S = 8.0
+# 未知画面分阶段恢复。按钮位置稳定即可关，下一步或空白处还要看弹窗主体是否静止。
+CLOSE_STABLE_S = 2.0
+RECOVER_S = 6.0
+RECOVER_BACK_S = 12.0
+UNKNOWN_SHOT_S = 25.0  # 留图独立于返回键，及时恢复的弹窗只记日志
+LAUNCH_GRACE_S = 35.0  # 启动 Logo 和片头不参与通用试点、返回和留图
 RECOVER_TAPS = 3
+RECOVER_CROSS_ROI: Rect = (800, 0, 480, 300)
+RESTART_RESET_S = 12.0  # 登录后主界面可能只闪一下，等确认恢复再清零
 # 读结算页之前最多点掉这么多次弹窗。每周第 5 天的第一局最多：达成奖励列表、「已完成演出打卡！」、
 # 「演出打卡奖励」（没有预选时先选奖励再点 OK）、又一次「已完成演出打卡！」，有的要点两下才关掉（#132）
 RESULT_POPUP_TAPS = 12
@@ -241,12 +249,13 @@ CHECKIN_TAPS = 3  # 单选按钮最大尝试次数
 CHECKIN_OK_TEXT_ROI: Rect = (615, 647, 50, 27)  # 「OK」文字区域，禁用时文字是灰色的
 CHECKIN_FORGET_S = 60.0  # 离上次看到「演出打卡奖励」这么久之后再看到，算新的一次（一周才弹一次）
 RECOVER_BUTTONS = ("关闭", "取消")
+RECOVER_UNSAFE = (*RECOVER_BLOCK, "确认", "OK")
 TAP_RECOVER = (640, 600)
-# 保底：认不出的画面一直在动（循环播放的演出等，不算上面的停住）这么久，也当成卡住了。卡住时重启游戏
-# （回到主界面之前最多 MAX_RESTARTS 次，重启次数用完才报错停下）
-UNKNOWN_STUCK_S = 150.0
+# 整幅画面一直在动时的保底。故事播放和角色对话沿用较长的等待时间。
+UNKNOWN_STUCK_S = 45.0
+RECOVER_SCREENS = (Screen.UNKNOWN, Screen.RESULT_OTHER)
 # 按上面两条判断卡住的画面（故事播放画面是认出来了，但一直跳不过去也算卡住；主界面角色对话点了关不掉也是）
-STUCK_SCREENS = (Screen.UNKNOWN, Screen.RESULT_OTHER, Screen.STORY_PLAYER, Screen.HOME_TALK)
+STUCK_SCREENS = (*RECOVER_SCREENS, Screen.STORY_PLAYER, Screen.HOME_TALK)
 # LB 用完改为消耗 0 后，这么久之内不再尝试按配置消耗（LB 随时间恢复；玩家升级时回满，看到升级画面就重新尝试）
 LB_EMPTY_RETRY_S = 30 * 60
 # start_live("auto")（挂机不等 LB）：持有 LB 时每局消耗这么多，没有时消耗 0
@@ -263,12 +272,13 @@ BTN_SKIP_LIVE_CONFIRM = (781, 657)
 BTN_SKIP_RESULT_OK = (1126, 659)
 # 结算页出现约 1s 后可能叠上来的弹窗（首次达成奖励、评级提升及其奖励等），读数前先关掉
 RESULT_POPUPS = (Screen.ACHIEVEMENT, Screen.POPUP, Screen.GRADE_UP, Screen.REWARD, Screen.OK_POPUP)
+GEKISO_SCREENS = (Screen.GEKISO_SONG_SELECT, Screen.GEKISO_BAND_CONFIRM)
 # 已经进入游戏、可以开始任务的画面（启动游戏时等到这些之一）
 IN_GAME_SCREENS = frozenset(
-    (Screen.HOME, Screen.LIVE_TOP, Screen.SONG_SELECT, Screen.BAND_CONFIRM, *EVENT_LIVE_SCREENS, Screen.ARENA_TOP)
+    (Screen.HOME, Screen.LIVE_TOP, Screen.SONG_SELECT, Screen.BAND_CONFIRM, *EVENT_LIVE_SCREENS, *GEKISO_SCREENS, Screen.ARENA_TOP)
 )
 # 乐曲选择、乐队确认页（自由演出和挑战演出的）
-SONG_SCREENS = (Screen.SONG_SELECT, Screen.BAND_CONFIRM, *EVENT_LIVE_SCREENS)
+SONG_SCREENS = (Screen.SONG_SELECT, Screen.BAND_CONFIRM, *EVENT_LIVE_SCREENS, *GEKISO_SCREENS)
 # 随机选曲后选中的还是没解锁的歌时最多点几次
 RANDOM_LOCKED_TRIES = 5
 # 要重试时还在开场（曲名卡片还没消失，看不到暂停按钮；首音符同步被开场的灯光骗了）：最多等演奏画面出来这么久
@@ -278,6 +288,85 @@ INTRO_POLL_S = 0.15
 LOADING_WAIT_ROUNDS = 4
 # 单选按钮/复选框选中时中心是白色（约 255），未选中是暗红（约 50）
 LIT_THRESHOLD = 150
+
+
+@dataclass
+class _Recovery:
+    """一次连续未知画面的恢复进度。背景动画不能重置次数或返回键预算。"""
+
+    since: float
+    panel: np.ndarray
+    panel_since: float
+    close: tuple[int, int] | None = None
+    close_since: float = 0.0
+    taps: int = 0
+    last_action: float = -math.inf
+    blocked: bool = False
+    tried_close: bool = False
+    backed: bool = False
+    saved: bool = False
+
+    def observe(self, now: float, panel: np.ndarray, close: tuple[int, int] | None) -> None:
+        # 对照初始主体而非相邻两帧，防止把缓慢滚动当成静止。忽略边缘动画和少量闪光。
+        if (cv2.absdiff(self.panel, panel) > 12).mean() > 0.05:
+            self.panel, self.panel_since = panel, now
+        if close is None or self.close is None or math.dist(close, self.close) > 12:
+            self.close, self.close_since = close, now
+
+
+def _close_crosses(frame: np.ndarray, rect: Rect) -> Iterator[tuple[int, int]]:
+    """按设计坐标找蓝底白叉，与弹窗文案、背景无关。"""
+    left, top, width, height = rect
+    roi = crop_jacket(frame, rect)
+    if not roi.size:
+        return
+    roi = cv2.resize(roi, (width, height), interpolation=cv2.INTER_AREA)
+    white = cv2.inRange(roi, (205, 205, 205), (255, 255, 255))
+    _, _, boxes, _ = cv2.connectedComponentsWithStats(white)
+    for bx, by, w, h, area in boxes[1:].tolist():
+        # 白叉实测约 28×28，先排除文字、边框和实心圆。
+        if not (22 <= w <= 36 and abs(w - h) <= 3 and 0.32 < area / (w * h) < 0.7):
+            continue
+        cx, cy = bx + w // 2, by + h // 2
+        if _promo_cross(roi, cx, cy, w):
+            yield left + cx, top + cy
+
+
+def event_promo_close(frame: np.ndarray) -> tuple[int, int] | None:
+    """找居中活动宣传图右上角的蓝底白叉。每期插画和文案不同，不依赖 OCR。"""
+    for x, y in _close_crosses(frame, EVENT_PROMO_CLOSE_ROI):
+        # 至少两条长直边与按钮中心对齐，排除别处的关闭按钮。左边界按居中布局推算。
+        edges = (
+            crop_jacket(frame, (x - 7, y + 45, 14, 240)),
+            crop_jacket(frame, (DESIGN_W - x - 7, y + 45, 14, 240)),
+            crop_jacket(frame, (440, y - 7, 400, 14)).transpose(1, 0, 2),
+        )
+        if sum(_promo_edge(strip) for strip in edges) >= 2:
+            return x, y
+    return None
+
+
+def _promo_cross(roi: np.ndarray, x: int, y: int, size: int) -> bool:
+    """白色中心和四条斜臂，正上下左右及斜臂外侧均为蓝色底。"""
+    if min(x, y, roi.shape[1] - x, roi.shape[0] - y) < size:
+        return False
+    icon = cv2.resize(roi[y - size : y + size, x - size : x + size], (56, 56))
+    for dx, dy in ((0, 0), (-8, -8), (8, 8), (-8, 8), (8, -8)):
+        if icon[27 + dy : 30 + dy, 27 + dx : 30 + dx].mean(axis=(0, 1)).min() < 205:
+            return False
+    for dx, dy in ((0, -16), (0, 16), (-16, 0), (16, 0), (-15, -15), (15, 15), (-15, 15), (15, -15)):
+        b, g, r = icon[27 + dy : 30 + dy, 27 + dx : 30 + dx].mean(axis=(0, 1))
+        if not (b > 110 and b - max(g, r) > 35 and r < 125):
+            return False
+    return True
+
+
+def _promo_edge(strip: np.ndarray) -> bool:
+    """取垂直于边界的两点比较，要求同一位置有超过一半的像素发生明显变化。"""
+    if strip.shape[1] < 3 or not strip.size:
+        return False
+    delta = cv2.absdiff(strip[:, 2:], strip[:, :-2]).max(axis=2)
+    return (delta > 16).mean(axis=0).max() > 0.5
 
 
 def plan_refill(drinks: list[LbDrink], need: int, budget: int | None) -> list[int]:
@@ -355,11 +444,15 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         self.last_screen = Screen.UNKNOWN
         self._trace: deque[str] = deque(maxlen=12)
         self._unknown_shots: dict[str, Path] = {}
+        self.launch_started_at: float | None = None
+        self.debug_shots = False  # MXU「调试日志」或命令行 -v，不能按文件日志级别判断
         self.prev_screen = Screen.UNKNOWN  # 上一次 look 认出的画面
         self._frame = None
+        self._promo_close: tuple[int, int] | None = None
         self._items: list[OcrItem] = []
-        self._ok_popup_seen: str | None = None  # 上一个点掉的没见过的弹窗的文字（同一个只存一张截图）
-        self._recover_seen: str | None = None  # 上一个试着点一下恢复的认不出的画面的文字（同上）
+        self._ok_popup_seen: str | None = None  # 同一提示只记一次文字
+        self._recovery: _Recovery | None = None
+        self._healthy_since: float | None = None
         lb = config.game.lb_cost
         if lb is not None and lb not in range(LB_MAX_COST + 1):
             raise ValueError(f"game.lb_cost 应为 0~{LB_MAX_COST} 或 null，而不是 {lb!r}")
@@ -371,9 +464,13 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         self._lb_capped = False  # 已经提示过 game.lb_cost 超过了能选的最大值
         self.challenge = config.loop.challenge
         self.trial = config.loop.trial
-        self.arena = config.loop.arena
+        self.multiplayer = config.loop.multiplayer
+        self.gekiso = config.loop.gekiso
+        self._gekiso_lb_failed = False
         self._in_trial = False  # 试炼的乐队确认没有模式标志，从选曲页记住它
-        if self.arena:
+        if self.gekiso:
+            self.song_screen, self.band_screen = GEKISO_SCREENS
+        elif self.multiplayer:
             self.song_screen = self.band_screen = Screen.ARENA_TOP
         elif self.trial:
             self.song_screen, self.band_screen = Screen.TRIAL_SONG_SELECT, Screen.TRIAL_BAND_CONFIRM
@@ -383,9 +480,11 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             self.song_screen, self.band_screen = Screen.SONG_SELECT, Screen.BAND_CONFIRM
         self._foreign_screens = frozenset((*SONG_SCREENS, Screen.ARENA_TOP)) - {self.song_screen, self.band_screen}
         # 设置 LB 消耗、看持有数的页面（顶栏有 LB、下面有「消耗LB」）
-        self._lb_screen = self.band_screen if self.arena or self.trial else Screen.BAND_CONFIRM
+        self._lb_screen = self.band_screen if self.multiplayer or self.trial else Screen.BAND_CONFIRM
+        if self.gekiso:
+            self._lb_screen = Screen.ARENA_DIFFICULTY  # 自由对战进入难度选择后才出现「消耗LB」
         self._arena_lb: int | None = None  # 激奏舞台这一局开始时的 LB 消耗设置
-        self._rank_up_taps = 0  # 激奏舞台段位提升画面点了几次（轮流点两处）
+        self._rank_change_taps = 0  # 激奏舞台段位变化画面点了几次（轮流点两处）
         self._arena_missed = 0  # 激奏舞台连续几局对局开始了却没认出难度选择页
         self._match_failed_at = -ARENA_RETAP_S  # 上次点激奏舞台匹配失败弹窗「关闭」的时刻
         self._failed_like_at: float | None = None  # 开始看到像匹配失败、但认不出文字的弹窗的时刻
@@ -468,6 +567,12 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         self._frame = frame
         items = self._items = self.ocr.read(frame)
         screen = classify(items)
+        # 宣传图文案可能被当成其他页面的标题或按钮，优先按图形识别，保留维护和强制更新提示。
+        self._promo_close = None
+        if isinstance(frame, np.ndarray) and screen not in (Screen.MAINTENANCE, Screen.UPDATE_REQUIRED):
+            self._promo_close = event_promo_close(frame)
+            if self._promo_close is not None:
+                screen = Screen.EVENT_PROMO
         if screen is Screen.TRIAL_SONG_SELECT:
             self._in_trial = True
         elif self._in_trial and screen is Screen.CHALLENGE_SONG_SELECT:
@@ -484,10 +589,10 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             screen = Screen.STORY_PLAYER
         # 激奏舞台任务里认不出的画面：还没适配的语言（#105）按不分语言的特征猜是哪一页（简中等照常按文字认，不走这里）
         guessed = False
-        if screen is Screen.UNKNOWN and self.arena and (guess := arena_guess(items)) is not None:
+        if screen is Screen.UNKNOWN and self.multiplayer and (guess := arena_guess(items)) is not None:
             screen, guessed = guess, True
         # 匹配失败的弹窗（#113）认不出文字时：中间偏下只有「关闭」、停了 ARENA_FAILED_GUESS_S 没过去才算
-        if screen is Screen.UNKNOWN and self.arena and arena_failed_like(items):
+        if screen is Screen.UNKNOWN and self.multiplayer and arena_failed_like(items):
             now = time.monotonic()
             if self._failed_like_at is None:
                 self._failed_like_at = now
@@ -499,6 +604,8 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             self._trace.append(screen.name)
             logger.debug("画面：%s%s", screen, "（认不出文字，按位置猜的）" if guessed else "")
         self.prev_screen, self.last_screen = self.last_screen, screen
+        if screen is Screen.TITLE or screen in IN_GAME_SCREENS:
+            self.launch_started_at = None
         if screen in EVENT_LIVE_SCREENS:
             self._challenge_taps = 0
         if screen is Screen.MAINTENANCE and not blocking_ok:
@@ -510,17 +617,41 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             self._title_since = self._title_wait_since = None
         if screen in (Screen.TITLE, Screen.DATE_CHANGE):
             self._filter_status = None  # 重新登录后游戏里的筛选不一定还是原来的
-        if screen is Screen.HOME:
+        if screen not in IN_GAME_SCREENS:
+            self._healthy_since = None
+        elif self._healthy_since is None:
+            self._healthy_since = time.monotonic()
+        if screen is Screen.RESULT or (
+            self._healthy_since is not None and time.monotonic() - self._healthy_since >= RESTART_RESET_S
+        ):
             self._restarts = 0
         if screen in IN_GAME_SCREENS:  # 激奏舞台连着打时可以一直不回主界面（#130）
             self._connect_errors = 0
+        restarts = self._restarts
         if screen is Screen.UNKNOWN:
             self._check_app()
         else:
             self._unknown_since = None
             self._app_check_errors = 0
-        self._check_frozen(screen, still_ok)
-        self._check_stuck(screen, items, still_ok)
+        # 等待演奏、匹配、下载时，既不试点也不按未知页超时重启。闪退仍由 _check_app 处理。
+        protected = still_ok or screen is Screen.ARENA_MATCHING
+        if not protected and screen in RECOVER_SCREENS:
+            protected = loading(items) or bool(find(items, "SCORE", PLAY_SCORE_ROI) or find(items, "正在匹配")) or (
+                isinstance(frame, np.ndarray) and self._in_play(frame)
+            )
+        if protected or screen not in RECOVER_SCREENS:
+            self._recovery = None
+        if self._restarts == restarts:
+            self._check_frozen(screen, protected)
+        if self._restarts == restarts:
+            # 日常、故事列表有自己的标题，主分类器会返回 UNKNOWN。滚动选条目时不能累计未知页超时。
+            known_page = screen is Screen.UNKNOWN and (page_title(items) is not None or story_title(items) is not None)
+            self._check_stuck(screen, protected or known_page)
+        if self._restarts != restarts:
+            # 不把重启之前的按钮交给调用方。
+            self._recovery = self._still = self._stuck_since = self._unknown_since = None
+            self.last_screen, self._items = Screen.UNKNOWN, []
+            return self.last_screen, self._items
         return screen, items
 
     def _heal_display_id(self) -> None:
@@ -569,9 +700,16 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             raise self._fail("游戏没有在运行")
         if self.restart_app is None or self._restarts >= MAX_RESTARTS:
             raise self._fail("游戏没有在运行（可能闪退了）")
-        logger.warning("游戏没有在运行（可能闪退了），重新启动")
+        logger.warning("游戏没有在运行（可能闪退了），重新启动（截图 %s）", self._save_navigation_shot("unknown"))
         self._restarts += 1
+        self._relaunch()
+
+    def _relaunch(self) -> None:
+        """重启后重新保护片头，不沿用上次的未知画面和卡住计时。"""
+        assert self.restart_app is not None
+        self.launch_started_at = time.monotonic()
         self.restart_app()
+        self._recovery = self._still = self._stuck_since = self._unknown_since = None
 
     def _check_frozen(self, screen: Screen, still_ok: bool) -> None:
         """画面 FROZEN_S 内一点没变，而且认不出（或以为还在播动画）、或者认出了但点了 FROZEN_TAPS 次都没反应：重启游戏；
@@ -580,6 +718,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             self._still = None
             return
         if not isinstance(self._frame, np.ndarray):  # 测试里用画面名代替截图
+            self._still = None
             return
         gray = cv2.cvtColor(self._frame, cv2.COLOR_BGR2GRAY)
         thumb = cv2.resize(gray, FROZEN_THUMB, interpolation=cv2.INTER_AREA)
@@ -606,27 +745,27 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             why = f"{screen}点了 {self._still_taps} 次，画面 {now - since:.0f}s 都没有变化（点的位置不对或者游戏没反应）"
         self._restart_stuck(why, ScreenFrozen)
 
-    def _check_stuck(self, screen: Screen, items: list[OcrItem], still_ok: bool) -> None:
+    def _check_stuck(self, screen: Screen, still_ok: bool) -> None:
         """保底：一直认不出画面（画面在动，_check_frozen 不管）UNKNOWN_STUCK_S，就重启游戏。加载、下载中不算；
         不能重启游戏（没有 ``restart_app``）时不管，等导航自己超时。"""
-        if still_ok or screen not in STUCK_SCREENS or loading(items) or self.restart_app is None:
+        if still_ok or screen not in STUCK_SCREENS or self.restart_app is None:
             self._stuck_since = None
             return
         now = time.monotonic()
         if self._stuck_since is None:
             self._stuck_since = now
-        elif now - self._stuck_since >= UNKNOWN_STUCK_S:
+        elif now - self._stuck_since >= (UNKNOWN_STUCK_S if screen in RECOVER_SCREENS else 150.0):
             self._restart_stuck(f"{now - self._stuck_since:.0f}s 都认不出是什么页面（可能是没见过的页面或演出）")
 
     def _restart_stuck(self, why: str, error: type[NavigationError] = NavigationError) -> None:
-        """卡在认不出的画面上：重启游戏（之后从标题画面重新登录）；不能重启或回到主界面之前已经重启了
+        """卡在认不出的画面上：重启游戏（之后从标题画面重新登录）；不能重启或确认恢复前已经重启了
         MAX_RESTARTS 次时抛 ``error``。"""
         self._still = self._stuck_since = None
         if self.restart_app is None or self._restarts >= MAX_RESTARTS:
             raise self._fail(why, error)
-        logger.warning("%s，重启游戏（截图 %s）", why, self.save_debug(self.last_screen.name.lower()))
+        logger.warning("%s，重启游戏（截图 %s）", why, self._save_navigation_shot(self.last_screen.name.lower()))
         self._restarts += 1
-        self.restart_app()
+        self._relaunch()
 
     def tap(self, point: tuple[int, int], what: str = "") -> None:
         if self.humanizer.enabled:
@@ -697,19 +836,24 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             logger.debug("留底的截图没存成：%s", e)
             return None
 
-    def _fail(self, message: str, error: type[NavigationError] = NavigationError) -> NavigationError:
-        logger.debug("导航轨迹 %s", " > ".join([*self._trace, self.last_screen.name]))
+    def _save_navigation_shot(self, name: str) -> Path | None:
         try:
-            path = self.save_debug(self.last_screen.name.lower())
+            return self.save_debug(name)
         except (OSError, cv2.error) as e:
             logger.warning("导航截图保存失败：%s", e)
-            path = None
+            return None
+
+    def _fail(self, message: str, error: type[NavigationError] = NavigationError) -> NavigationError:
+        logger.debug("导航轨迹 %s", " > ".join([*self._trace, self.last_screen.name]))
+        path = self._save_navigation_shot(self.last_screen.name.lower())
         return error(f"{message}（画面：{self.last_screen}{f'，截图 {path}' if path else ''}）")
 
     def _common_step(self, screen: Screen, items: list[OcrItem]) -> bool:
         """与目标无关的通用处理（关弹窗、翻页），做了操作返回 True。"""
         if screen is Screen.LIVE_END:
             self.tap(TAP_LIVE_END, "LIVE CLEAR")
+        elif screen is Screen.EVENT_PROMO and self._promo_close is not None:
+            self.tap(self._promo_close, "关闭活动宣传弹窗")
         elif screen in (Screen.ACHIEVEMENT, Screen.POPUP):
             if close := trial_popup_close(items):
                 self.tap(center(close), "关闭试炼弹窗")
@@ -749,9 +893,9 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             now = time.monotonic()
             if self.prev_screen is not screen:
                 self._options_since = now
-            if self.arena and self._arena_options_start(items):  # 刚点了准备完毕弹出的（#111）：点「演出」
+            if self.multiplayer and self._arena_options_start(items):  # 刚点了准备完毕弹出的（#111）：点「演出」
                 return True
-            if self.arena and now - self._options_since < ARENA_OPTIONS_WAIT_S:
+            if self.multiplayer and now - self._options_since < ARENA_OPTIONS_WAIT_S:
                 # 激奏舞台里是点了准备完毕后弹出的（#111），点取消会撤回准备：不点，等对局开始
                 if self.prev_screen is not screen:
                     logger.info("激奏舞台里的演出前选项设置不点取消（会撤回准备），等对局开始")
@@ -772,7 +916,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         elif screen is Screen.LIVE_TOP:
             if self.challenge or self.trial:
                 return self._enter_challenge(items)
-            if self.arena:
+            if self.multiplayer:
                 return self._enter_arena(items)
             self.tap(self._button(items, "自由演出", BTN_FREE_LIVE), "自由演出")
         elif screen in ARENA_SCREENS:
@@ -783,7 +927,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                 return False
             self.tap(BTN_BAND_BACK, "返回")
         elif screen is Screen.DATE_CHANGE:
-            logger.warning("游戏日期变更，回到标题画面重新登录")
+            logger.info("游戏日期变更，回到标题画面重新登录")
             self.tap(self._button(items, "前往标题画面", BTN_TO_TITLE), "前往标题画面")
         elif screen is Screen.TITLE:
             self._on_title(items)
@@ -844,13 +988,13 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             logger.info("跳过故事")
             self.tap(self._button(items, "跳过", BTN_SKIP_CONFIRM, SKIP_CONFIRM_ROI), "跳过")
         elif screen is Screen.OK_POPUP:
-            # 没见过的提示：记下文字，同一个弹窗只存一张截图，以后加进识别
+            # 仅记录文字。反复点不掉时仍由卡住或超时逻辑留图。
             texts = " / ".join(it.text.strip() for it in items)
             if texts != self._ok_popup_seen:
                 self._ok_popup_seen = texts
-                logger.warning("没见过的弹窗，只有 OK，点掉：%s（截图 %s）", texts, self.save_debug("ok_popup"))
+                logger.info("只有 OK 的提示，点击继续：%s", texts)
             self.tap(self._button(items, "OK", BTN_REWARD_OK, OK_POPUP_ROI), "OK")
-        elif screen in (Screen.UNKNOWN, Screen.RESULT_OTHER):
+        elif screen in RECOVER_SCREENS:
             return self._recover(items)
         else:
             return False
@@ -897,34 +1041,86 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             logger.warning("演出打卡奖励：没能选「%s」（%s），照旧拿游戏里选中的那个（截图 %s）", want, why, shot)
         return False
 
-    def _recover(self, items: list[OcrItem]) -> bool:
-        """认不出的画面停住了：点一下试试能不能恢复（见 RECOVER_S），点了返回 True。"""
-        if self._still is None or self.app_in_front is None or self._still_taps >= RECOVER_TAPS or loading(items):
+    def _recover(self, items: list[OcrItem], *, close_only: bool = False) -> bool:
+        """只在调用方没认出页面时尝试恢复。日常子页面、结算读数前只允许关闭。"""
+        if self._still is None or self.app_in_front is None or self.last_screen not in RECOVER_SCREENS:
             return False
-        still = time.monotonic() - self._still[0]
-        if still < RECOVER_S * (self._still_taps + 1):
+        now = time.monotonic()
+        panel = self._still[1][18:75, 40:120]
+        if self._recovery is None:
+            since = now if self.launch_started_at is None else max(now, self.launch_started_at + LAUNCH_GRACE_S)
+            self._recovery = _Recovery(since, panel, since)
+        state = self._recovery
+        elapsed = now - state.since
+        # 只暂停通用恢复，正常识别、进程检查和卡死保底继续工作。保护期内也要记住支付提示。
+        if any(find(items, text) for text in RECOVER_UNSAFE):
+            state.blocked = True
+        if self.launch_started_at is not None and now - self.launch_started_at < LAUNCH_GRACE_S:
             return False
+        if elapsed >= UNKNOWN_SHOT_S and not state.saved:
+            state.saved = True
+            path = self._save_navigation_shot("unknown")
+            if path is not None:
+                logger.warning("连续 %.0fs 未识别，保留现场（截图 %s）", elapsed, path)
+
         button = next((it for text in RECOVER_BUTTONS if (it := find(items, text, exact=True))), None)
-        safe = not any(find(items, text) for text in RECOVER_BLOCK)
-        if button is None and safe:
-            button = find(items, "下一步", exact=True)
-        if button is None and not safe:
+        if button is not None:
+            close = center(button)
+        else:
+            crosses = list(_close_crosses(self._frame, RECOVER_CROSS_ROI))
+            close = crosses[0] if len(crosses) == 1 else None
+            if len(crosses) > 1:
+                state.blocked = True
+        state.observe(now, panel, close)
+        if now - state.last_action < RECOVER_S:
             return False
+
+        stable = now - state.panel_since >= RECOVER_S
+        # 无文字时不点固定坐标。黑白转场也不返回。
+        blank = not items and np.ptp(self._still[1]) < 12
+        fallback = not (close_only or state.blocked or blank or state.backed)
+        back = (
+            fallback
+            and self.press_back is not None
+            and elapsed >= RECOVER_BACK_S
+            and (stable if close is None else state.taps > 0 and now - state.close_since >= CLOSE_STABLE_S)
+        )
+        if back:
+            what = "返回"
+        elif state.taps >= RECOVER_TAPS:
+            return False
+        elif close is not None:
+            if now - state.close_since < CLOSE_STABLE_S:
+                return False
+            what = f"「{button.text.strip()}」" if button else "右上角 ×"
+            point = close
+        elif fallback and stable and not state.tried_close and items:
+            button = find(items, "下一步", exact=True)
+            point = center(button) if button else TAP_RECOVER
+            what = "下一步" if button else "下方空白处"
+        else:
+            return False
+
         try:
-            front = self.app_in_front()
+            if not self.app_in_front():
+                return False
         except (OSError, subprocess.SubprocessError) as e:
             logger.debug("检查游戏是否在前台失败：%s", e)
             return False
-        if not front:
-            return False
-        what = f"「{button.text.strip()}」" if button else "下方空白处"
-        texts = " / ".join(it.text.strip() for it in items) or "（没有文字）"
-        shot = ""
-        if texts != self._recover_seen:  # 同一个画面只存一张截图
-            self._recover_seen = texts
-            shot = f"（截图 {self.save_debug('recover')}）"
-        logger.warning("画面 %.0fs 没有变化，也认不出是什么页面，点%s试试能不能恢复：%s%s", still, what, texts, shot)
-        self.tap(center(button) if button else TAP_RECOVER, what)
+        state.last_action = now
+        if back:
+            state.backed = True  # 即使 ADB 超时也不连按，避免退到桌面
+            try:
+                self.press_back()
+            except (OSError, subprocess.SubprocessError) as e:
+                logger.warning("未知画面尝试返回失败：%s", e)
+                return False
+        else:
+            self.tap(point, what)
+            state.taps += 1
+            if close is not None:
+                state.tried_close = True
+        logger.warning("连续 %.0fs 未识别，尝试%s", elapsed, what)
         return True
 
     def _on_title(self, items: list[OcrItem]) -> None:
@@ -946,10 +1142,10 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         if now - self._title_since > TITLE_STUCK_S:
             if self.restart_app is None or self._restarts >= MAX_RESTARTS:
                 raise self._fail(f"标题画面 {TITLE_STUCK_S:.0f}s 点击无反应")
-            logger.warning("标题画面 %.0fs 点击无反应，重启游戏", now - self._title_since)
+            logger.warning("标题画面 %.0fs 点击无反应，重启游戏（截图 %s）", now - self._title_since, self._save_navigation_shot("title"))
             self._restarts += 1
             self._title_since = None
-            self.restart_app()
+            self._relaunch()
         elif now - self._title_tap_at >= TITLE_TAP_GAP_S:
             self.tap(BTN_TAP_TO_START, "TAP TO START")
             self._title_tap_at = now
@@ -999,7 +1195,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         """重启游戏，等到重新进入游戏（从标题画面登录）；没法重启（没有 ``restart_app``）时返回 False。"""
         if self.restart_app is None:
             return False
-        self.restart_app()
+        self._relaunch()
         self._sleep(3.0)  # 别把重启前的画面当成已经在游戏里
         self.ensure_in_game(timeout_s)
         return True
@@ -1015,6 +1211,10 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                 deadline = time.monotonic() + timeout_s
             if time.monotonic() > deadline:
                 raise self._fail(f"{timeout_s:.0f}s 内未能进入{self.band_screen}页")
+            if screen is Screen.GEKISO_SONG_SELECT and self.gekiso:
+                self.tap(self._button(items, "直接开始", (805, 658), GEKISO_DIRECT_ROI), "直接开始")
+                self._wait_leave(screen)
+                continue
             if screen is self.song_screen:
                 if screen is Screen.SONG_SELECT:
                     if filter_open(items):  # 面板盖住了难度按钮和「确定」
@@ -1260,7 +1460,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                 self._cancel_lb_recover(items)
                 closed_at = t
             elif screen is Screen.UNKNOWN:
-                continue  # 弹窗淡入淡出、结果页的动画
+                self._recover(items, close_only=True)  # 淡入淡出和结果页动画期间不试点
             elif not self._common_step(screen, items):  # 跳过后的升级等弹窗
                 raise self._fail("跳过时出现意外画面")
         raise self._fail("跳过没有完成")
@@ -1349,6 +1549,9 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                 self.tap(self._button(items, "演出", BTN_OPTIONS_START), "演出")
                 self._lb_started()
                 return
+            if screen is Screen.DATE_CHANGE:
+                self._common_step(screen, items)
+                raise GameDateChanged("开始演出时游戏日期变更")
             if screen is Screen.LB_RECOVER and not self.challenge:
                 recovers = self._on_lb_recover(items, want, auto_pick, lb_short, recovers)
                 self.tap(BTN_LIVE_START, "LIVE START")
@@ -1825,13 +2028,20 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         ``expected_total``：谱面的判定音符数，用来核对、纠正判定总数的读数。
         """
         deadline = time.monotonic() + timeout_s
+        ended = False
         while time.monotonic() < deadline:
-            screen, items = self.look(still_ok=True)
+            screen, items = self.look(still_ok=not ended)
+            if screen in (Screen.LIVE_END, Screen.RESULT_OTHER, Screen.ACHIEVEMENT, Screen.GRADE_UP):
+                ended = True
             if screen is Screen.RESULT:
                 return self._read_result_page(items, expected_total)
             if screen in RELOGIN_SCREENS:
                 raise self._fail("游戏回到了标题画面，本局没有结算")
-            if screen in (Screen.LIVE_END, *RESULT_POPUPS, Screen.PAUSE, Screen.ABORT_CONFIRM, Screen.RETRY_CONFIRM):
+            if ended and screen in RECOVER_SCREENS:
+                self._sleep(self.settle_s if self._recover(items, close_only=True) else 1.0)
+            elif screen in (Screen.LIVE_END, *RESULT_POPUPS, Screen.PAUSE, Screen.ABORT_CONFIRM, Screen.RETRY_CONFIRM) or (
+                ended and screen is Screen.EVENT_PROMO
+            ):
                 self._common_step(screen, items)
                 self._sleep(self.settle_s)
             elif screen in (

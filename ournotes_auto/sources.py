@@ -28,7 +28,7 @@ DIFFICULTIES = ("easy", "normal", "hard", "expert")
 AP_CATEGORY = "全部"  # AP 补完包括翻唱
 LIST_CATEGORY = "全部"  # 歌单里可能有翻唱
 GIVE_UP_DAYS = 3  # AP 时反复失败的谱面多少天内不再打（可能是谱面、游戏更新导致的，过几天再试）
-ARENA_BAND_MODES = ("current", *ARENA_BANDS, "rotate")  # 激奏舞台选乐队的方式（loop.arena_band）
+ARENA_BAND_MODES = ("current", *ARENA_BANDS, "rotate", "selected")  # 激奏舞台选乐队的方式（loop.arena_band）
 
 
 class SongSource(Protocol):
@@ -103,28 +103,47 @@ class ChallengeRotate(_Source):
         return True
 
 
+def parse_arena_bands(value: str) -> tuple[str, ...]:
+    """按游戏中的乐队顺序去重，避免勾选顺序影响轮换。"""
+    if not isinstance(value, str):
+        raise ValueError("请用逗号分隔乐队名")
+    selected = {b.strip().lower() for b in value.split(",") if b.strip()}
+    if not selected:
+        raise ValueError("指定乐队轮换请至少选择一个乐队")
+    unknown = selected.difference(ARENA_BANDS)
+    if unknown:
+        raise ValueError(f"未知的激奏舞台乐队：{', '.join(sorted(unknown))}")
+    return tuple(b for b in ARENA_BANDS if b in selected)
+
+
 class ArenaBands(_Source):
     """激奏舞台：转盘定歌，打 ``difficulty``（默认 EXPERT，#134），这里只选乐队。``current`` 不换；指定一个乐队时
-    每局前确认是它；``rotate`` 从当前乐队开始按首页 ▶▶ 的顺序每队打 ``games`` 局再换下一队。"""
+    每局前确认是它。``rotate`` 从当前乐队开始，``selected`` 从勾选的第一队开始，按游戏顺序每队打 ``games`` 局。"""
 
-    def __init__(self, band: str, games: int = 1, difficulty: str = "expert"):
+    def __init__(self, band: str, games: int = 1, difficulty: str = "expert", bands: str = ""):
         self.difficulty = difficulty
         self.band = band
         self.games = max(1, games)
-        self._current: str | None = None
+        self._rotation = parse_arena_bands(bands) if band == "selected" else ARENA_BANDS
+        self._current = self._rotation[0] if band == "selected" else None
         self._played = 0
+
+    @property
+    def required_band(self) -> str | None:
+        """指定轮换时，匹配前必须确认仍在这一队。"""
+        return self._current if self.band == "selected" else None
 
     def advance(self, nav: Navigator, first: bool) -> bool:
         if self.band == "current":
             return True
-        if self.band != "rotate":
+        if self.band not in ("rotate", "selected"):
             nav.arena_select_band(self.band)
             return True
         if self._current is None:
             nav.ensure_band_confirm(self.difficulty)
             self._current = nav.arena_band() or ARENA_BANDS[0]
         elif self._played >= self.games:
-            self._current = ARENA_BANDS[(ARENA_BANDS.index(self._current) + 1) % len(ARENA_BANDS)]
+            self._current = self._rotation[(self._rotation.index(self._current) + 1) % len(self._rotation)]
             self._played = 0
             logger.info("激奏舞台：换到下一个乐队 %s", self._current)
         nav.arena_select_band(self._current)
@@ -583,12 +602,14 @@ def make_source(cfg: Config, catalog: Catalog | None = None, store: RecordStore 
     cache = None
     if catalog is not None and store is not None:
         cache = ApDoneCache(store, cfg.device.package, catalog, cfg.loop.ap_done_hours)
-    if sum((cfg.loop.arena, cfg.loop.challenge, cfg.loop.trial)) > 1:
-        raise ValueError("激奏舞台、挑战演出、试炼演出不能同时打开")
+    if sum((cfg.loop.arena, cfg.loop.gekiso, cfg.loop.challenge, cfg.loop.trial)) > 1:
+        raise ValueError("激奏舞台、激奏演出、挑战演出、试炼演出不能同时打开")
+    if cfg.loop.gekiso:
+        return ArenaBands("current", difficulty=difficulty)
     if cfg.loop.arena:
         if cfg.loop.arena_band not in ARENA_BAND_MODES:
             raise ValueError(f"未知的激奏舞台乐队：{cfg.loop.arena_band}（可选 {'/'.join(ARENA_BAND_MODES)}）")
-        return ArenaBands(cfg.loop.arena_band, cfg.loop.arena_games_per_band, difficulty)
+        return ArenaBands(cfg.loop.arena_band, cfg.loop.arena_games_per_band, difficulty, cfg.loop.arena_bands)
     if event_live and mode not in CHALLENGE_SONG_MODES:
         live_name = "试炼演出" if cfg.loop.trial else "挑战演出"
         raise ValueError(f"{live_name}只能用 {'/'.join(CHALLENGE_SONG_MODES)} 选曲模式，而不是 {mode}")

@@ -1,4 +1,4 @@
-"""自动更新（Agent 这边）：任务开始时（MFAA 打开界面时也查）到 GitHub 查最新 Release 的 update.json，有新版本就
+"""自动更新（Agent 这边）：任务开始时到 GitHub 查最新 Release 的 update.json，有新版本就
 启动后台的更新器（ournotes_auto/updater.py）下载、在合适的时机换上；任务结束时在界面日志里报告进度，
 查到的结果和进度也写进 MXU 设置页的「版本状态」卡片（release.update_card）。
 
@@ -36,7 +36,7 @@ REPO = release.REPO
 DOWNLOAD_URL = release.DOWNLOAD_URL
 MANIFEST_URL = f"{DOWNLOAD_URL}/download/{release.UPDATE_ASSET}"
 URL_ENV = "OURNOTES_UPDATE_URL"  # 测试用：换成别的 update.json 地址
-# 任务开始时（MFAA 打开界面时也）查一次；MXU 每次运行任务都重启 Agent，这么久内查过的用缓存，免得连着开始任务时每次都访问 GitHub
+# 任务开始时查一次；MXU 每次运行任务都重启 Agent，这么久内查过的用缓存，免得连着开始任务时每次都访问 GitHub
 CACHE_TTL_S = release.CHECK_TTL_S
 RECHECK_S = 6 * 3600  # 任务一直在运行（挂机）时隔多久再查一次
 RETRY_S = 3600  # 更新器出错（网络等）后隔多久再试
@@ -199,19 +199,8 @@ class UpdateCheck:
         if check:
             self._maybe_check()
 
-    def start_on_launch(self) -> None:
-        """Agent 启动时调用。MFAA 打开界面、连上模拟器就启动 Agent 并一直开着，这时按上一个任务的选项先查一次；
-        MXU 只在任务开始时启动 Agent，紧接着 ``start`` 就会查。
-
-        界面里的选项要到任务开始才拿得到，所以只看 ``start`` 留下的 auto_off：关掉「检查更新」或「自动更新」时
-        都有它，这里就不查，等任务开始再按当时的选项处理。没有它（还没运行过任务）按默认的都开着。"""
-        local = release.read_release(self.root)
-        if local is None or local.get("ui") != "mfaa" or (self.root / AUTO_OFF_FILE).exists():
-            return
-        self._maybe_check()
-
     def _maybe_check(self, gap_s: float = CACHE_TTL_S) -> None:
-        """后台查一次；这个 Agent 进程里 ``gap_s`` 秒内查过就不查（MFAA 的 Agent 常驻，任务运行中也会来问）。"""
+        """后台查一次；这个 Agent 进程里 ``gap_s`` 秒内查过就不查。"""
         if self._thread is not None and self._thread.is_alive():
             return
         if time.monotonic() - self._checked_at < gap_s:

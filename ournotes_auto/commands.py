@@ -153,7 +153,10 @@ def cmd_look(cfg: Config, args) -> int:
 def check_run_config(cfg: Config) -> None:
     """连续演奏前检查配置（--set 或界面传来的值可能不合法）。"""
     from .nav.screens import LB_MAX_COST
-    from .sources import ARENA_BAND_MODES, CHALLENGE_COSTS, CHALLENGE_SONG_MODES, DIFFICULTIES, SONG_MODES, parse_difficulties
+    from .sources import (
+        ARENA_BAND_MODES, CHALLENGE_COSTS, CHALLENGE_SONG_MODES, DIFFICULTIES, SONG_MODES,
+        parse_arena_bands, parse_difficulties,
+    )
 
     if cfg.game.difficulty not in DIFFICULTIES:
         raise SetupError(f"难度应为 {'/'.join(DIFFICULTIES)}：{cfg.game.difficulty}")
@@ -176,11 +179,18 @@ def check_run_config(cfg: Config) -> None:
             raise SetupError(f"AP 补完每首最多尝试次数应至少为 1：{cfg.loop.ap_max_attempts}")
     if cfg.loop.song_mode == "list" and not cfg.loop.song_list.strip():
         raise SetupError("选曲方式为歌单时要填写歌单（--songs 或 loop.song_list）")
-    if sum((cfg.loop.arena, cfg.loop.challenge, cfg.loop.trial)) > 1:
-        raise SetupError("激奏舞台、挑战演出、试炼演出不能同时打开（--arena / --challenge / --trial）")
+    if sum((cfg.loop.arena, cfg.loop.gekiso, cfg.loop.challenge, cfg.loop.trial)) > 1:
+        raise SetupError("激奏舞台、激奏演出、挑战演出、试炼演出不能同时打开（--arena / --gekiso / --challenge / --trial）")
+    if cfg.loop.gekiso and (cfg.loop.wait_lb or cfg.loop.until_lb_empty or cfg.game.lb_refill):
+        raise SetupError("激奏演出匹配后才能设置 LB，不支持等待、用完即停或道具补充")
     if cfg.loop.arena:
         if cfg.loop.arena_band not in ARENA_BAND_MODES:
             raise SetupError(f"激奏舞台的乐队应为 {'/'.join(ARENA_BAND_MODES)}：{cfg.loop.arena_band}")
+        if cfg.loop.arena_band == "selected":
+            try:
+                parse_arena_bands(cfg.loop.arena_bands)
+            except ValueError as e:
+                raise SetupError(str(e)) from None
         if cfg.loop.arena_games_per_band < 1:
             raise SetupError(f"激奏舞台每个乐队打的局数应至少为 1：{cfg.loop.arena_games_per_band}")
     if cfg.loop.challenge or cfg.loop.trial:
@@ -273,9 +283,9 @@ def log_humanize(cfg: Config) -> None:
 
 
 def arena_defaults(cfg: Config) -> None:
-    """激奏舞台：转盘定歌，打 ``game.difficulty``（默认 EXPERT，#134），没有选曲和跳过；多人对局不用 AP，
+    """激奏舞台和激奏演出：转盘定歌，打 ``game.difficulty``（默认 EXPERT，#134），没有选曲和跳过；多人对局不用 AP，
     至少故意打 ARENA_GREAT_RATIO 的 GREAT，时机偏移至少 ARENA_JITTER_MS。"""
-    if not cfg.loop.arena:
+    if not cfg.loop.multiplayer:
         return
     cfg.loop.song_mode = "current"
     cfg.loop.use_skip = False
@@ -342,10 +352,14 @@ def cmd_run(cfg: Config, args) -> int:
         cfg.game.challenge_cost = args.challenge_cost
     if args.challenge_auto:
         cfg.game.challenge_auto = True
+    if args.gekiso:
+        cfg.loop.gekiso = True
     if args.arena:
         cfg.loop.arena = True
     if args.arena_band:
         cfg.loop.arena_band = args.arena_band
+    if args.arena_bands is not None:
+        cfg.loop.arena_bands = args.arena_bands
     if args.arena_games is not None:
         cfg.loop.arena_games_per_band = args.arena_games
     natural_defaults(cfg)
@@ -355,13 +369,15 @@ def cmd_run(cfg: Config, args) -> int:
     drop_refill_without_cost(cfg)
     log_humanize(cfg)
     stop = args.stop
-    launched = _launch_game(cfg)
+    launched_at = _launch_game(cfg)
     with open_context(cfg, stop, watch_combo=args.watch_combo, record=args.record) as ctx:
         try:
             source = make_source(cfg, ctx.catalog, ctx.store)
         except ValueError as e:
             raise SetupError(str(e)) from None
-        if launched:
+        ctx.nav.debug_shots = bool(args.verbose)
+        if launched_at is not None:
+            ctx.nav.launch_started_at = launched_at
             try:
                 ctx.nav.ensure_in_game()  # 刚启动：等过标题画面、登录奖励、公告
             except NavigationError as e:
@@ -395,26 +411,27 @@ def cmd_run(cfg: Config, args) -> int:
     return int(stats.failed)
 
 
-def _launch_game(cfg: Config) -> bool:
-    """游戏没在运行时启动它（在后台时切回前台），返回是否启动或切换了。"""
+def _launch_game(cfg: Config) -> float | None:
+    """游戏没在运行时启动它（在后台时切回前台），返回启动或切换时的单调时钟时间，已在前台则返回 None。"""
     from .device import adb
 
     adb.resolve_package(cfg.device)
     if adb.start_app(cfg.device):
+        launched_at = time.monotonic()
         time.sleep(3)  # 等游戏窗口出来，截图才会取到游戏的画面
-        return True
+        return launched_at
     logger.info("游戏已在运行")
-    return False
+    return None
 
 
-def _game_navigator(cfg: Config, args, source, touch):
+def _game_navigator(cfg: Config, args, source, touch, launched_at: float | None):
     """能在闪退、标题画面卡住时重启游戏的导航器。"""
     from .device import adb
     from .nav.navigator import GameNavigator
     from .records import RecordStore
 
     source.ipc.refresh_display_id()
-    return GameNavigator(
+    nav = GameNavigator(
         cfg,
         source,
         touch,
@@ -427,15 +444,18 @@ def _game_navigator(cfg: Config, args, source, touch):
         press_back=lambda: adb.press_back(cfg.device),
         chores=RecordStore("data", instance=cfg.device.instance),
     )
+    nav.launch_started_at = launched_at
+    nav.debug_shots = bool(args.verbose)
+    return nav
 
 
 def cmd_start(cfg: Config, args) -> int:
     """游戏没在运行时启动它，然后等到进入游戏（标题画面、登录奖励、公告都会处理掉）。"""
     from .runner import NavigationError
 
-    _launch_game(cfg)
+    launched_at = _launch_game(cfg)
     with _device(cfg) as (source, touch):
-        nav = _game_navigator(cfg, args, source, touch)
+        nav = _game_navigator(cfg, args, source, touch, launched_at)
         try:
             screen = nav.ensure_in_game(args.timeout)
         except NavigationError as e:
@@ -472,9 +492,9 @@ def cmd_switch_account(cfg: Config, args) -> int:
     if cfg.device.package not in INTL_PACKAGES:
         logger.error("只有国际服能切换账号（B 站账号的登录记录），当前游戏是 %s", cfg.device.package)
         return 2
-    _launch_game(cfg)
+    launched_at = _launch_game(cfg)
     with _device(cfg) as (source, touch):
-        nav = _game_navigator(cfg, args, source, touch)
+        nav = _game_navigator(cfg, args, source, touch, launched_at)
         try:
             nav.switch_account(args.account, args.timeout)
             screen = nav.ensure_in_game(args.timeout)
@@ -522,9 +542,9 @@ def cmd_daily(cfg: Config, args) -> int:
     from .runner import NavigationError
 
     jobs = args.jobs or [j for j in DAILY_JOBS if j not in OPT_IN_JOBS]
-    _launch_game(cfg)
+    launched_at = _launch_game(cfg)
     with _device(cfg) as (source, touch):
-        nav = _game_navigator(cfg, args, source, touch)
+        nav = _game_navigator(cfg, args, source, touch, launched_at)
         try:
             # 不用 ensure_in_game：游戏可能停在日常页面或领取后的弹窗上，go_home 都认得（也会处理重新登录）
             nav.go_home(timeout_s=180)
@@ -563,9 +583,9 @@ def cmd_ads(cfg: Config, args) -> int:
     from .runner import NavigationError
 
     jobs = args.jobs or list(AD_JOBS)
-    _launch_game(cfg)
+    launched_at = _launch_game(cfg)
     with _device(cfg) as (source, touch):
-        nav = _game_navigator(cfg, args, source, touch)
+        nav = _game_navigator(cfg, args, source, touch, launched_at)
         try:
             nav.leave_ad()  # 上次看到一半停了的广告还开着的话先关掉：不然会被当成认不出的画面去点
             nav.go_home(timeout_s=180)
@@ -680,7 +700,7 @@ def register(sub) -> None:
     sp.add_argument("--category", choices=("原创", "翻唱", "全部"), help="先切换到这个分类")
     sp.set_defaults(func=cmd_select)
 
-    sp = sub.add_parser("run", help="全自动连续演奏（自由演出、挑战演出、试炼演出、激奏舞台）")
+    sp = sub.add_parser("run", help="全自动连续演奏（自由演出、挑战演出、试炼演出、激奏舞台、激奏演出）")
     sp.add_argument("-d", "--difficulty", choices=("easy", "normal", "hard", "expert"), help="覆盖 game.difficulty")
     sp.add_argument(
         "--mode",
@@ -751,6 +771,7 @@ def register(sub) -> None:
         action="store_true",
         help=f"从「试炼乐曲」进入试炼演出，默认每局消耗 {TRIAL_LB_COST} LB，LB 不足时结束；可用 --lb-cost 设置消耗",
     )
+    sp.add_argument("--gekiso", action="store_true", help="激奏演出（自由对战，直接开始，沿用当前编队，按抽选结果打歌）")
     sp.add_argument(
         "--arena",
         action="store_true",
@@ -759,9 +780,10 @@ def register(sub) -> None:
     sp.add_argument(
         "--arena-band",
         choices=ARENA_BAND_MODES,
-        help="覆盖 loop.arena_band（激奏舞台选哪个乐队：current 不换；rotate 从当前乐队开始每队打 --arena-games 局再换下一队）",
+        help="覆盖 loop.arena_band（current 不换，rotate 从当前乐队轮换全部，selected 只轮换 --arena-bands 指定的乐队）",
     )
-    sp.add_argument("--arena-games", type=int, metavar="N", help="覆盖 loop.arena_games_per_band（rotate 时每个乐队打几局）")
+    sp.add_argument("--arena-bands", metavar="BANDS", help="覆盖 loop.arena_bands（逗号分隔，如 mygo,mewtype，按游戏顺序轮换）")
+    sp.add_argument("--arena-games", type=int, metavar="N", help="覆盖 loop.arena_games_per_band（轮换时每个乐队打几局）")
     sp.add_argument("--watch-combo", action="store_true", help=WATCH_COMBO_HELP)
     sp.add_argument("--record", action="store_true", help="同步失败时保存跟踪区截图到 debug/sync")
     sp.set_defaults(func=cmd_run)

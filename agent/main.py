@@ -1,4 +1,4 @@
-"""MaaFramework Agent 入口，由通用界面（MFAAvalonia / MXU）按 interface.json 启动，最后一个参数是连接标识。"""
+"""MaaFramework Agent 入口，由MXU按 interface.json 启动，最后一个参数是连接标识。"""
 
 import os
 import sys

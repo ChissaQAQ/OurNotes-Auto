@@ -1,5 +1,5 @@
 # 发布包的依赖版本（tools/install.py 发布模式与 CI 使用）：和界面程序的版本一起验证过再改
-MaaFw==5.14.0
+MaaFw==6.0.0
 numpy==2.5.3
 opencv-python-headless==5.0.0.93
 PyYAML==6.0.3

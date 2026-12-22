@@ -34,14 +34,11 @@ with patch.object(server, "setup_logging"), \
     ensure.assert_called_once()  # 不在仓库目录下写 data/stats.md
     card.assert_called_once()
     update.write_card.assert_called_once()  # 设置页的「版本状态」卡片
-    update.start_on_launch.assert_called_once()  # MFAA 打开界面时查更新
+    update.start.assert_not_called()  # 任务开始后才按选项查更新
     import os, time
     assert 0 <= time.time() - float(os.environ[server.LAUNCHED_ENV]) < 600  # 演奏进程按它判断这次打开程序（#108）
     join.assert_called_once()
     shutdown.assert_called_once()
-    update.start_on_launch.side_effect = RuntimeError("boom")  # 查更新出错不影响 Agent
-    assert server.main(["test-id"]) == 0
-    assert join.call_count == 2
 ''')
 
 
@@ -207,7 +204,7 @@ attach["song_mode"] = "list"  # 记的是当时的选项
 h.begin("idle", {})
 assert h.tasks == [("start", {"song_mode": "random"}), ("clear_lb", {"song_mode": "random"})] and h.since == 1000.0
 now[0] += 3600
-h.end(stopped=False, last=True)  # 出错结束：MFAA 的 Agent 常驻，一分钟内再点开始时前面的任务不重复记
+h.end(stopped=False, last=True)  # 出错结束：一分钟内再点开始时前面的任务不重复记
 assert h.tasks == []
 now[0] += 1
 h.begin("clear_lb", {})
@@ -355,7 +352,7 @@ assert run("start", RERUN)[0] is False and [p["task"] for p in seen[-1:]] == ["s
 
 
 def test_idle_end_clears_history():
-    """开着重跑的挂机出错结束后清空记录：MFAA 的 Agent 常驻，一分钟内再点开始时前面的任务不重复记、不重复重跑；
+    """开着重跑的挂机出错结束后清空记录：一分钟内再点开始时前面的任务不重复记、不重复重跑；
     限了局数的挂机结束后不清空（后面还有任务）。"""
     check(RERUN + '''
 assert run("idle", FAIL)[0] is False and server.HISTORY.tasks == []
