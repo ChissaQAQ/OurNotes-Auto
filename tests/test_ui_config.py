@@ -71,26 +71,6 @@ def test_mxu_update_fills_empty_device_name():
     assert inst["savedDevice"] == {"adbDeviceName": "MuMu", "adbDeviceAddress": "127.0.0.1:16416"}
 
 
-def test_mfaa_options_follow_default_case():
-    tasks = [{"name": "领取日常", "option": ["DailyStudio", "DailyStory"]}, {"name": "重复刷歌", "option": ["MaxPlays"]}, {"name": "启动游戏"}]
-    specs = {
-        "DailyStudio": {"type": "switch", "cases": [{"name": "Yes"}, {"name": "No"}], "default_case": "Yes"},
-        "DailyStory": {"type": "switch", "cases": [{"name": "Yes"}, {"name": "No"}], "default_case": "No"},
-        "MaxPlays": {"type": "input", "inputs": [{"name": "count", "default": "0"}]},
-    }
-    assert ui_config.mfaa_options(tasks, specs) == {
-        "领取日常": [{"name": "DailyStudio", "index": 0}, {"name": "DailyStory", "index": 1}],
-        "重复刷歌": [{"name": "MaxPlays", "index": 0, "data": {"count": "0"}}],
-        "启动游戏": [],
-    }
-
-
-def test_mfaa_options_cover_real_interface():
-    _, tasks, specs = ui_config._load(ROOT)
-    story = {o["name"]: o for o in ui_config.mfaa_options(tasks, specs)["领取日常"]}["DailyStory"]
-    assert specs["DailyStory"]["cases"][story["index"]]["name"] == "No"
-
-
 def test_welcome_resolves_language_key():
     # MXU 记的是简体中文欢迎页的哈希，interface 里写的是 $app.welcome
     iface, _, _ = ui_config._load(ROOT)

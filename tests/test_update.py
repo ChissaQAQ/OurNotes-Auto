@@ -112,8 +112,8 @@ def _manifest(version="v0.2.0", files=None, runtime="r1", **extra):
         "format": 1,
         "version": version,
         "url": f"https://example.com/{version}",
-        "runtime": {"mfaa": runtime, "mxu": runtime},
-        "full": {"mfaa": {}, "mxu": {}},
+        "runtime": {"mxu": runtime},
+        "full": {"mxu": {}},
         "files": files or {**FILES, "ournotes_auto/runner.py": "2"},
         **extra,
     }
@@ -270,7 +270,7 @@ def test_auto_off_flag(tmp_path):
 
 
 def test_writes_card(tmp_path, monkeypatch):
-    """MXU 的发布包：Agent 启动、任务开始、检查完、任务结束时重写设置页的「版本状态」卡片；MFAA、开发环境不写。"""
+    """MXU 的发布包：Agent 启动、任务开始、检查完、任务结束时重写设置页的「版本状态」卡片；开发环境不写。"""
     root = _package(tmp_path / "mxu")
     card = root / release.UPDATE_CARD
     _get(monkeypatch, 200, _manifest())
@@ -285,7 +285,7 @@ def test_writes_card(tmp_path, monkeypatch):
     assert "v0.2.0 已下载，任务都结束" in card.read_text(encoding="utf-8")
     check.start(check=False)
     assert "「检查更新」关着" in card.read_text(encoding="utf-8")
-    for other in (_package(tmp_path / "mfaa", ui="mfaa"), _dev(tmp_path / "dev", "v0.1.0")):
+    for other in (_dev(tmp_path / "dev", "v0.1.0"),):
         check = UpdateCheck(other, spawn=lambda: None)
         check.write_card()
         check.start()
@@ -304,55 +304,18 @@ def _launch(root):
     return UpdateCheck(root, lookup=lookup, spawn=lambda: calls.append("spawn")), calls
 
 
-def test_start_on_launch(tmp_path):
-    """MFAA 打开界面时按上一个任务的选项先查一次；紧接着开始的任务不重复查。"""
-    check, calls = _launch(_package(tmp_path, ui="mfaa"))
-    check.start_on_launch()
-    check.report()
-    assert calls == ["lookup", "spawn"]
-    check.start()
-    check.report()
-    assert calls == ["lookup", "spawn"]
-
-
-def _auto_off(root):
-    """上一个任务关掉了「检查更新」或「自动更新」（这时都会建立 auto_off，见 test_auto_off_flag）。"""
-    flag = root / update.AUTO_OFF_FILE
-    flag.parent.mkdir(parents=True, exist_ok=True)
-    flag.write_text("", encoding="utf-8")
-    return root
-
-
-@pytest.mark.parametrize(
-    "setup",
-    [
-        lambda root: _package(root, ui="mxu"),  # MXU 只在任务开始时启动 Agent，任务开始时再查
-        lambda root: _dev(root, "v0.1.0"),
-        lambda root: _auto_off(_package(root, ui="mfaa")),
-    ],
-)
-def test_no_check_on_launch(tmp_path, setup):
-    """MXU、开发环境、上一个任务关掉了「检查更新」或「自动更新」时，打开界面不查。"""
-    check, calls = _launch(setup(tmp_path))
-    check.start_on_launch()
-    check.report()
+def test_check_follows_mxu_task_options(tmp_path):
+    root = _package(tmp_path)
+    check, calls = _launch(root)
     assert not calls
-
-
-def test_launch_check_follows_task_options(tmp_path):
-    """打开界面时按上一个任务的选项没查，这次任务开着「自动更新」就照常查；反过来，打开时启动了更新器，
-    这次任务关掉「自动更新」也会建立 auto_off，等待中的更新器看到后退出。"""
-    root = _auto_off(_package(tmp_path, ui="mfaa"))
+    check.start(auto=False)
+    check.report()
+    assert "spawn" not in calls and (root / update.AUTO_OFF_FILE).exists()
     check, calls = _launch(root)
-    check.start_on_launch()
     check.start()
     check.report()
     assert calls == ["lookup", "spawn"]
-    check, calls = _launch(root)
-    check.start_on_launch()
-    check.report()
-    check.start(auto=False)
-    assert calls == ["lookup", "spawn"] and (root / update.AUTO_OFF_FILE).exists()
+    assert not (root / update.AUTO_OFF_FILE).exists()
 
 
 def test_no_spawn_while_running_or_after_error(tmp_path):

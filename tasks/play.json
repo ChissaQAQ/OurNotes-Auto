@@ -115,6 +115,14 @@
             ]
         },
         {
+            "name": "激奏演出",
+            "label": "$task.Gekiso",
+            "entry": "OurNotes_Gekiso",
+            "group": ["play"],
+            "description": "$task.Gekiso.desc",
+            "option": ["ArenaDifficulty", "MaxPlays", "LbCost"]
+        },
+        {
             "name": "激奏舞台",
             "label": "$task.Arena",
             "entry": "OurNotes_Arena",
@@ -781,9 +789,52 @@
                     "description": "$opt.ArenaBand.rotate.desc",
                     "option": ["ArenaGamesPerBand"],
                     "pipeline_override": { "OurNotesParam": { "attach": { "arena_band": "rotate" } } }
+                },
+                {
+                    "name": "selected",
+                    "label": "$opt.ArenaBand.selected",
+                    "description": "$opt.ArenaBand.selected.desc",
+                    "option": [
+                        "ArenaBandPicks",
+                        "ArenaGamesPerBand"
+                    ],
+                    "pipeline_override": { "OurNotesParam": { "attach": { "arena_band": "selected" } } }
                 }
             ],
             "default_case": "current"
+        },
+        "ArenaBandPicks": {
+            "type": "checkbox",
+            "label": "$opt.ArenaBandPicks",
+            "min_count": 1,
+            "default_case": [],
+            "cases": [
+                {
+                    "name": "mygo",
+                    "label": "$opt.ArenaBand.mygo",
+                    "pipeline_override": { "OurNotesParam": { "attach": { "arena_pick_mygo": true } } }
+                },
+                {
+                    "name": "avemujica",
+                    "label": "$opt.ArenaBand.avemujica",
+                    "pipeline_override": { "OurNotesParam": { "attach": { "arena_pick_avemujica": true } } }
+                },
+                {
+                    "name": "mewtype",
+                    "label": "$opt.ArenaBand.mewtype",
+                    "pipeline_override": { "OurNotesParam": { "attach": { "arena_pick_mewtype": true } } }
+                },
+                {
+                    "name": "millsage",
+                    "label": "$opt.ArenaBand.millsage",
+                    "pipeline_override": { "OurNotesParam": { "attach": { "arena_pick_millsage": true } } }
+                },
+                {
+                    "name": "dumbrock",
+                    "label": "$opt.ArenaBand.dumbrock",
+                    "pipeline_override": { "OurNotesParam": { "attach": { "arena_pick_dumbrock": true } } }
+                }
+            ]
         },
         "ArenaGamesPerBand": {
             "type": "input",

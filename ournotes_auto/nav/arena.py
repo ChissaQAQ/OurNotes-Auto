@@ -1,11 +1,16 @@
-"""激奏舞台（多人对局）：转盘定歌、打设定的难度（默认 EXPERT，#134），按名次加减段位分（AP）。
+"""激奏舞台和激奏演出共用多人匹配、抽歌、准备、演奏和结算。
+
+激奏演出从「乐曲选择」点「直接开始」，在「乐队确认」点「自由对战」。匹配后在难度选择页设 LB，
+沿用当前编队，不点更换乐队。没有段位分，结算后回到激奏演出的乐曲选择页。
+
+激奏舞台按名次加减段位分（AP）。
 
 画面顺序（坐标均为 1280x720 设计尺寸）::
 
     演出首页 -[激奏舞台]-> 激奏舞台首页（右上角 LB，乐队标志右边 ▶▶ 换乐队，下面「消耗LB」「LIVE START」）
     -[LIVE START]-> 匹配确认 -[OK]-> 正在匹配（可取消）→ 匹配房间（等成员到齐，不能取消）→ 成员已确定 → 转盘
     → 难度选择（约 28 秒倒计时，右边封面下是曲名）-[难度 → 准备完毕]-> 等其他人准备好 → 演奏（没有暂停按钮）
-    → LIVE CLEAR → 排名 -[下一步]->（每日奖励、段位提升、首次段位达成奖励）→ 结果「结果 3rd AP+15」-[下一步]->
+    → LIVE CLEAR → 排名 -[下一步]->（每日奖励、段位变化、首次段位达成奖励）→ 结果「结果 3rd AP+15」-[下一步]->
     → 排名（判定数）-[下一步]-> 结算 → 和自由演出一样 -[再次演出]-> 激奏舞台首页
 
 - 首页的「消耗LB」打开的是和乐队确认页一样的 LIVE BOOST消耗设置，LB 的处理同自由演出
@@ -29,21 +34,23 @@ import numpy as np
 
 from ..player.guard import load_template
 from ..result_reader import OcrItem
-from ..runner import ArenaMissed, ArenaNoMatch, ArenaOutcome, NavigationError, SongLabel
+from ..runner import ArenaMissed, ArenaNoMatch, ArenaOutcome, NavigationError, ScreenFrozen, ServerMaintenance, SongLabel
 from .jacket import JacketMatcher, crop_jacket
 from .screens import (
     ARENA_AP_ROI,
     ARENA_BANDS,
     ARENA_FAILED_CLOSE_ROI,
     ARENA_JACKET_ROI,
+    GEKISO_BATTLE_ROI,
     MATCH_OK_ROI,
-    OK_POPUP_BLOCK,
+    PLAY_SCORE_ROI,
     RELOGIN_SCREENS,
     Rect,
     Screen,
     arena_ap_text,
     arena_ap_total,
     arena_placement,
+    arena_rank_change,
     arena_result,
     arena_song,
     center,
@@ -52,7 +59,8 @@ from .screens import (
 
 logger = logging.getLogger(__name__)
 
-BTN_ARENA_ENTRY = (1141, 349)  # 演出首页：激奏舞台（下面的「激奏演出」不点）
+BTN_ARENA_ENTRY = (1141, 349)  # 演出首页：激奏舞台
+BTN_GEKISO_ENTRY = (1141, 490)  # 演出首页：激奏演出
 BTN_BAND_NEXT = (1125, 300)  # 激奏舞台首页：乐队标志右边的 ▶▶
 BTN_ARENA_START = (1140, 640)  # 激奏舞台首页：LIVE START
 BTN_MATCH_OK = (782, 660)  # 匹配确认：左取消右 OK（MATCH_OK_ROI 在 screens.py，猜页面时也用）
@@ -78,14 +86,10 @@ ARENA_OPTIONS_WAIT_S = 45.0
 BTN_ARENA_RESULT_NEXT = (640, 660)  # 结果弹窗：下一步
 ARENA_RESULT_NEXT_ROI: Rect = (440, 630, 400, 60)
 BTN_ARENA_RANKING_NEXT = (1140, 660)  # 排名：下一步
-# 段位提升没有按钮，点一下继续：升到新段位（BEGINNER→BRONZE）时点上面的乐队标志没反应、点下面空白处才行，两处轮流点
-TAP_ARENA_RANK_UP = ((640, 600), (640, 300))
-# 认不出的段位提升（#101，黄金以上卡住）：结算途中有「RANK UP」、没有 OK（羁绊等级、玩家等级的 RANK UP 都有 OK）的画面
-# 停了这么久，也当成段位提升点
-ARENA_RANK_UP_GUESS_S = 3.0
-# 段位提升的「RANK UP」是上半部的大字（只在这里找：T.G.W CARD 页下面也有「RANK UP까지」这样的进度文字）
-RANK_UP_TITLE_ROI: Rect = (0, 0, 1280, 360)
-PLAY_SCORE_ROI: Rect = (0, 0, 300, 170)  # 演奏画面左上角的 SCORE
+# 升降段没有按钮，优先点下方空白处，不响应时轮流点两处
+TAP_ARENA_RANK = ((640, 600), (640, 300))
+# 徽章文字未识别时，标题持续出现 3 秒才尝试继续（#101）
+ARENA_RANK_GUESS_S = 3.0
 ARENA_BAND_ROI: Rect = (870, 285, 200, 90)  # 首页的乐队标志（模板 arena_band_<乐队>.png 在里面找）
 ARENA_BAND_MIN = 0.6
 ARENA_BAND_VARIANTS = {"mewtype": ("arena_band_mewtype_ja.png",)}  # 日服的梦限大使用不同队标（#156）
@@ -98,12 +102,14 @@ ARENA_CONFIRMED_RETAP_S = 8.0
 ARENA_MAX_RETAPS = 3
 # 难度选择页之后才有的画面：开始对局时看到（或看到演奏画面），说明难度选择页没认出来，这局没演奏就开始了。
 # 连续这么多局都这样就停下（偶尔漏认一次照常重试；每次都认不出时不能一局接一局白打）
-ARENA_PLAYED = frozenset((Screen.LIVE_END, Screen.ARENA_RESULT, Screen.ARENA_RANKING, Screen.ARENA_RANK_UP))
+ARENA_PLAYED = frozenset(
+    (Screen.LIVE_END, Screen.ARENA_RESULT, Screen.ARENA_RANKING, Screen.ARENA_RANK_UP, Screen.ARENA_RANK_DOWN)
+)
 ARENA_PLAYED_LOOKS = 2  # 连着看到这么多次才算（进难度选择页的转场中一帧认错不算，不能因此丢一局）
 ARENA_MAX_MISSED = 2
 # 匹配时的画面：到了时限停在这些画面（不在匹配房间里）就是没匹配到对局（:class:`ArenaNoMatch`，不算失败）
 ARENA_MATCH_SCREENS = frozenset(
-    (Screen.ARENA_TOP, Screen.ARENA_MATCH_CONFIRM, Screen.ARENA_MATCHING, Screen.ARENA_MATCH_FAILED, Screen.LB_RECOVER)
+    (Screen.ARENA_TOP, Screen.GEKISO_BAND_CONFIRM, Screen.ARENA_MATCH_CONFIRM, Screen.ARENA_MATCHING, Screen.ARENA_MATCH_FAILED, Screen.LB_RECOVER)
 )
 ARENA_SCREENS = frozenset(
     (
@@ -114,6 +120,7 @@ ARENA_SCREENS = frozenset(
         Screen.ARENA_RESULT,
         Screen.ARENA_RANKING,
         Screen.ARENA_RANK_UP,
+        Screen.ARENA_RANK_DOWN,
     )
 )
 # 演奏后到结算页之间会出现的其他画面（每日奖励、首次段位达成奖励、羁绊等级提升等），都点掉
@@ -131,16 +138,6 @@ ARENA_RESULT_POPUPS = frozenset(
 )
 
 
-def rank_up_like(items: list[OcrItem]) -> bool:
-    """像段位提升：上半部有「RANK UP」，没有 OK，不在演奏中（左上角 SCORE），也没有购买、星钻之类的字。"""
-    return (
-        find(items, "ANKUP", RANK_UP_TITLE_ROI) is not None
-        and not find(items, "OK", exact=True)
-        and not find(items, "SCORE", PLAY_SCORE_ROI)
-        and not any(find(items, text) for text in OK_POPUP_BLOCK)
-    )
-
-
 class ArenaMixin:
     """:class:`~ournotes_auto.nav.navigator.GameNavigator` 的激奏舞台操作。
 
@@ -149,17 +146,25 @@ class ArenaMixin:
 
     _lb_cost: int | None
     _lb_all: bool
+    _gekiso_lb_failed: bool
     _arena_lb: int | None
-    _rank_up_taps: int
+    _rank_change_taps: int
     _arena_missed: int
     _match_failed_at: float
     _ready_at: float
     _band_templates: dict[str, tuple[np.ndarray, ...]] | None
     _arena_right_jackets: JacketMatcher | None
 
+    @property
+    def _multiplayer_name(self) -> str:
+        return "激奏演出" if self.gekiso else "激奏舞台"
+
     def _enter_arena(self, items: list[OcrItem]) -> bool:
-        """演出首页：点「激奏舞台」。"""
-        self.tap(self._button(items, "激奏舞台", BTN_ARENA_ENTRY), "激奏舞台")
+        """在演出首页区分激奏舞台和下方的激奏演出。"""
+        if self.gekiso:
+            self.tap(self._button(items, "激奏演出", BTN_GEKISO_ENTRY), "激奏演出")
+        else:
+            self.tap(self._button(items, "激奏舞台", BTN_ARENA_ENTRY), "激奏舞台")
         return True
 
     def _arena_step(self, screen: Screen, items: list[OcrItem]) -> bool:
@@ -186,9 +191,11 @@ class ArenaMixin:
             self.tap(self._button(items, "下一步", BTN_ARENA_RESULT_NEXT, ARENA_RESULT_NEXT_ROI), "下一步")
         elif screen is Screen.ARENA_RANKING:
             self.tap(self._button(items, "下一步", BTN_ARENA_RANKING_NEXT), "下一步")
-        elif screen is Screen.ARENA_RANK_UP:
-            self.tap(TAP_ARENA_RANK_UP[self._rank_up_taps % len(TAP_ARENA_RANK_UP)], "RANK UP")
-            self._rank_up_taps += 1
+        elif screen in (Screen.ARENA_RANK_UP, Screen.ARENA_RANK_DOWN):
+            if self.prev_screen is not self.last_screen:
+                self._rank_change_taps = 0
+            self.tap(TAP_ARENA_RANK[self._rank_change_taps % len(TAP_ARENA_RANK)], screen.value)
+            self._rank_change_taps += 1
         else:
             return False
         return True
@@ -271,9 +278,20 @@ class ArenaMixin:
         没认出难度选择页、对局就开始了（连着看到演奏画面或 :data:`ARENA_PLAYED`）时报错，连续 ARENA_MAX_MISSED 局
         都这样时抛 :class:`ArenaMissed` 让任务停下。
         """
-        want, auto_pick = self._prepare_lb(lb_short)
+        if self.gekiso:
+            if self._gekiso_lb_failed:
+                raise self._fail("上一局未能设置激奏演出的 LB，停止匹配", ArenaMissed)
+            want, auto_pick = None, False
+            screen, items = self.look()
+            battle = find(items, "自由对战", GEKISO_BATTLE_ROI, exact=True)
+            if screen is not Screen.GEKISO_BAND_CONFIRM or not battle:
+                raise self._fail("未找到激奏演出的自由对战按钮")
+            start, action = center(battle), "自由对战"
+        else:
+            want, auto_pick = self._prepare_lb(lb_short)
+            start, action = BTN_ARENA_START, "LIVE START"
         self._jackets_or_none()  # 封面还在后台加载就在开始匹配前等它（难度选择页的倒计时里等不起）
-        self.tap(BTN_ARENA_START, "LIVE START")
+        self.tap(start, action)
         end = deadline = time.monotonic() + timeout_s
         busy_at = time.monotonic()  # 上次点按钮、或看到对局在进行的时刻
         confirmed = False
@@ -282,13 +300,16 @@ class ArenaMixin:
         screen = Screen.UNKNOWN
         while time.monotonic() < deadline:
             self._sleep(0.5)
-            screen, items = self.look()
+            screen, items = self.look(still_ok=True)  # 匹配、转盘和等待队友由本循环管理超时
             now = time.monotonic()
             if screen is Screen.ARENA_DIFFICULTY:
+                label = self._arena_song(items)
+                if self.gekiso:
+                    self._gekiso_lb()
                 self._arena_lb = -1 if self._lb_all else self._lb_cost
                 self._arena_missed = 0
                 self._lb_started()
-                return self._arena_song(items)
+                return label
             if screen in ARENA_PLAYED or (screen is Screen.UNKNOWN and find(items, "SCORE", PLAY_SCORE_ROI)):
                 played += 1
                 if played < ARENA_PLAYED_LOOKS:
@@ -297,11 +318,11 @@ class ArenaMixin:
                 self._arena_missed += 1
                 if self._arena_missed >= ARENA_MAX_MISSED:
                     raise self._fail(
-                        f"连续 {self._arena_missed} 局没认出激奏舞台的难度选择页，没有演奏就开始了对局"
+                        f"连续 {self._arena_missed} 局没认出{self._multiplayer_name}的难度选择页，没有演奏就开始了对局"
                         "（可能是还没适配的语言或版面），再打也一样",
                         ArenaMissed,
                     )
-                raise self._fail("没认出激奏舞台的难度选择页，对局已经开始了，这局没有演奏")
+                raise self._fail(f"没认出{self._multiplayer_name}的难度选择页，对局已经开始了，这局没有演奏")
             played = 0
             # 过了 timeout_s 只在已经进了的匹配房间里接着等，不再开始新的匹配（新房间到多等的时限又得丢下）
             late = now >= end
@@ -311,33 +332,41 @@ class ArenaMixin:
                 self.tap(self._button(items, "OK", BTN_MATCH_OK, MATCH_OK_ROI), "OK（开始匹配）")
                 confirmed = True
                 busy_at = now
-            elif screen is Screen.ARENA_TOP:
+            elif self.gekiso and screen is Screen.BAND_CONFIRM:
+                # 自由对战开始后会短暂闪回正在淡出的编队页，此时不可按返回。
+                busy_at = now
+            elif screen is self.band_screen:
                 if late:
                     break
                 if now - busy_at > (ARENA_CONFIRMED_RETAP_S if confirmed else ARENA_RETAP_S):
                     if retaps >= ARENA_MAX_RETAPS:
-                        raise self._fail(f"点了 {ARENA_MAX_RETAPS + 1} 次 LIVE START 都没有开始匹配")
+                        raise self._fail(f"点了 {ARENA_MAX_RETAPS + 1} 次 {action} 都没有开始匹配")
                     retaps += 1
-                    self.tap(BTN_ARENA_START, "LIVE START")
+                    self.tap(start, action)
                     busy_at = now
                     confirmed = False
             elif screen is Screen.LB_RECOVER:
+                if self.gekiso:
+                    self._cancel_lb_recover(items)
+                    raise self._fail("激奏演出匹配时出现 LB 恢复提示，已取消")
                 if late:
                     break
                 recovers = self._on_lb_recover(items, want, auto_pick, lb_short, recovers)
-                self.tap(BTN_ARENA_START, "LIVE START")
+                self.tap(start, action)
                 busy_at = time.monotonic()
                 confirmed = False
             elif screen is Screen.ARENA_MATCH_FAILED:
                 # 没找到对手（#113）或匹配出错（#116）：关掉弹窗回到首页，过 ARENA_RETAP_S 再点 LIVE START
                 if self._arena_step(screen, items):
                     failed += 1
-                    logger.info("激奏舞台匹配失败（没找到对手或匹配出错），关掉弹窗重新匹配")
+                    logger.info("%s匹配失败（没找到对手或匹配出错），关掉弹窗重新匹配", self._multiplayer_name)
                 busy_at = now
                 confirmed = False
                 retaps = 0
             elif screen is Screen.ARENA_MATCHING:
                 busy_at = now
+                if self.gekiso:
+                    confirmed = True
                 if not find(items, "取消", MATCHING_CANCEL_ROI, exact=True):
                     deadline = max(deadline, min(now + ARENA_ROOM_S, end + ARENA_ROOM_S))
                 elif late:
@@ -350,7 +379,7 @@ class ArenaMixin:
             elif screen in RELOGIN_SCREENS:
                 raise self._fail("游戏回到了标题画面，没有开始对局")
             elif not self._common_step(screen, items):
-                raise self._fail("开始激奏舞台匹配后出现意外画面")
+                raise self._fail(f"开始{self._multiplayer_name}匹配后出现意外画面")
         room = ""
         if screen is Screen.ARENA_MATCHING:
             if it := find(items, "取消", MATCHING_CANCEL_ROI, exact=True):
@@ -363,6 +392,26 @@ class ArenaMixin:
             # 房间里的对局可能还会开始、停在别的画面（卡住等）：照常算失败
             ArenaNoMatch if screen in ARENA_MATCH_SCREENS and not room else NavigationError,
         )
+
+    def _gekiso_lb(self) -> None:
+        """自由对战只能在匹配后设置 LB。限时内优先完成准备，失败时不再开启下一局。"""
+        game = self.cfg.game
+        if game.lb_cost is None and not game.lb_auto:
+            return
+        try:
+            if self.last_screen is not Screen.ARENA_DIFFICULTY:
+                raise self._fail("识别曲目后已离开难度选择页")
+            self.set_lb_cost(None if game.lb_auto else game.lb_cost, timeout_s=9, zero_if_empty=True)
+        except (ScreenFrozen, ServerMaintenance):
+            raise
+        except NavigationError as e:
+            logger.warning("激奏演出设置 LB 失败，将打完当前对局后停止：%s", e)
+            self._gekiso_lb_failed = True
+            if self.look()[0] is Screen.LB_SETTING:
+                self._common_step(Screen.LB_SETTING, self._items)
+                self._sleep(self.settle_s)
+            if self.look()[0] is not Screen.ARENA_DIFFICULTY:
+                raise
 
     def _match_arena_jacket(self, frame: np.ndarray, jackets: JacketMatcher) -> tuple[int, float] | None:
         crop = crop_jacket(frame, ARENA_JACKET_ROI)
@@ -412,9 +461,9 @@ class ArenaMixin:
         else:
             logger.debug("难度选择页读数不稳定，采用最后一次")
         title, level, jacket = cur
-        logger.debug("激奏舞台：曲名 %r，%s 等级 %s，封面 %s", title, diff.upper(), level, jacket)
+        logger.debug("%s：曲名 %r，%s 等级 %s，封面 %s", self._multiplayer_name, title, diff.upper(), level, jacket)
         if jackets is not None and jackets.ids and jacket is None:  # 一张封面都没有（曲名表下载失败等）时截图没用
-            logger.info("激奏舞台难度选择页的封面认不出，只按曲名认歌（截图 %s）", self.save_debug("arena_song", frame))
+            logger.info("%s难度选择页的封面认不出，只按曲名认歌（截图 %s）", self._multiplayer_name, self.save_debug("arena_song", frame))
         return SongLabel(title, diff, level, jacket)
 
     def arena_ready(self, timeout_s: float = 150.0) -> None:
@@ -449,7 +498,7 @@ class ArenaMixin:
         """
         place = gain = total = None
         deadline = time.monotonic() + timeout_s
-        guess_at: float | None = None  # 开始看到像段位提升、但认不出的画面的时刻
+        guess_at: float | None = None  # 开始看到像段位变化、但认不出的画面的时刻
         guessed = False
 
         def parse(its: list[OcrItem]):
@@ -461,13 +510,16 @@ class ArenaMixin:
                 t = arena_ap_text(self.ocr.read_text(self._frame, ARENA_AP_ROI))
             return p, g, t
 
+        ended = False
         while time.monotonic() < deadline:
-            screen, items = self.look(still_ok=True)
+            screen, items = self.look(still_ok=not ended)
+            if screen in ARENA_PLAYED or screen is Screen.RESULT_OTHER:
+                ended = True
             if screen is Screen.RESULT:
                 counts = self._read_result_page(items, expected_total)
                 return ArenaOutcome(place, gain, total, counts, self._arena_lb)
-            if screen in (Screen.RESULT_REWARD, Screen.RESULT_EXP_NEXT, Screen.RESULT_EXP, Screen.ARENA_TOP):
-                logger.warning("错过了激奏舞台的结算页，没有判定数")
+            if screen in (Screen.RESULT_REWARD, Screen.RESULT_EXP_NEXT, Screen.RESULT_EXP, self.band_screen, self.song_screen):
+                logger.warning("错过了%s的结算页，没有判定数", self._multiplayer_name)
                 return ArenaOutcome(place, gain, total, None, self._arena_lb)
             if screen in RELOGIN_SCREENS:
                 raise self._fail("游戏回到了标题画面，本局没有结算")
@@ -486,23 +538,27 @@ class ArenaMixin:
                 screen, items = self.last_screen, self._items  # 上面又看过几次
             elif screen is Screen.ARENA_RANKING and place is None:
                 place = arena_placement(items)
-            if screen not in ARENA_SCREENS and rank_up_like(items):
+            rank = arena_rank_change(items) if screen not in ARENA_SCREENS else None
+            if rank is not None:
                 guess_at = guess_at or time.monotonic()
-                if time.monotonic() - guess_at >= ARENA_RANK_UP_GUESS_S:
+                if time.monotonic() - guess_at >= ARENA_RANK_GUESS_S:
                     if not guessed:
                         guessed = True
                         logger.warning(
-                            "画面上有 RANK UP、没有 OK（%s），%.0fs 没过去，当成段位提升点一下继续（截图 %s）",
+                            "疑似%s（%s），%.0fs 没过去，点一下继续（截图 %s）",
+                            rank.value,
                             screen,
                             time.monotonic() - guess_at,
-                            self.save_debug("arena_rank_up_guess"),
+                            self._save_navigation_shot(f"{rank.name.lower()}_guess"),
                         )
-                    screen = Screen.ARENA_RANK_UP
+                    screen = rank
             else:
                 guess_at = None
-            if screen in ARENA_SCREENS or screen in ARENA_RESULT_POPUPS:
+            if ended and screen in (Screen.UNKNOWN, Screen.RESULT_OTHER) and guess_at is None:
+                self._sleep(self.settle_s if self._recover(items, close_only=True) else 1.0)
+            elif screen in ARENA_SCREENS or screen in ARENA_RESULT_POPUPS or (ended and screen is Screen.EVENT_PROMO):
                 self._common_step(screen, items)
                 self._sleep(self.settle_s)
             else:
                 self._sleep(1.0)
-        raise self._fail(f"{timeout_s:.0f}s 内没有出现激奏舞台的结算页")
+        raise self._fail(f"{timeout_s:.0f}s 内没有出现{self._multiplayer_name}的结算页")

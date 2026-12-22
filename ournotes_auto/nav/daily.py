@@ -228,6 +228,8 @@ HOME_BUTTON_SCREENS = frozenset(
         Screen.CHALLENGE_BAND_CONFIRM,
         Screen.TRIAL_SONG_SELECT,
         Screen.TRIAL_BAND_CONFIRM,
+        Screen.GEKISO_SONG_SELECT,
+        Screen.GEKISO_BAND_CONFIRM,
         Screen.ARENA_TOP,
         Screen.SETTINGS,
     )
@@ -854,7 +856,8 @@ class DailyMixin:
                 self._sleep(1.0)
                 return False
             if retap is None:
-                self._dismiss(screen, items)
+                if not self._dismiss(screen, items) and got is None and screen is Screen.UNKNOWN:
+                    self._recover(items, close_only=True)
                 continue
             if screen in REOPEN_SCREENS:
                 return False  # 交给 _open_page：重新登录后再开一次
@@ -868,6 +871,8 @@ class DailyMixin:
                 self._sleep(1.0)
                 return False
             if self._dismiss(screen, items):
+                continue
+            if screen is Screen.UNKNOWN and self._recover(items, close_only=True):
                 continue
             if screen is Screen.HOME and time.monotonic() - tapped > 4:
                 if retapped:
@@ -933,7 +938,7 @@ class DailyMixin:
             ):
                 self.tap(BTN_HOME, "主页")
                 self._sleep(1.5)
-            elif screen is not Screen.UNKNOWN and self._common_step(screen, items):
+            elif self._common_step(screen, items):
                 self._sleep(self.settle_s)
             else:
                 self._sleep(1.0)
@@ -941,7 +946,9 @@ class DailyMixin:
     def _dismiss(self, screen: Screen, items: list[OcrItem]) -> bool:
         """关掉领取后（或打开页面时）弹出的已知弹窗，做了操作返回 True。"""
         ok = reward_ok(items) or reward_close(items) or recruit_gift_ok(items)
-        if find(items, "前往帮助", HELP_ROI):
+        if screen is Screen.EVENT_PROMO:  # 宣传图上的奖励文字不是真正的领取按钮
+            self._common_step(screen, items)
+        elif find(items, "前往帮助", HELP_ROI):
             self._help_step(items)
         elif ok is not None:
             self.tap(center(ok), ok.text.strip())
@@ -1054,6 +1061,8 @@ class DailyMixin:
                 popups += 1
             elif has_confirm(items):
                 raise self._fail("领取奖励后出现认不出的弹窗（没有点）")
+            elif screen is Screen.UNKNOWN and page_title(items) is None and self._recover(items, close_only=True):
+                popups += 1
         raise self._fail(f"领取奖励后 {timeout_s:.0f}s 没有回到{title}页")
 
     # ------------------------------------------------------------ 商店的免费商品

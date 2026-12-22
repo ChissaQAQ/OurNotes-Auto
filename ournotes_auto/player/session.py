@@ -104,9 +104,9 @@ class PlaySession:
         self.humanizer = humanizer if humanizer is not None else Humanizer(config.play.humanize)
         self.planner = Planner(self.geometry, config.play.touch, humanizer=self.humanizer)
         self.executor = Executor(touch)
-        guard = config.play.guard_lost_s > 0 and not config.loop.arena  # 激奏舞台的演奏画面没有暂停按钮
+        guard = config.play.guard_lost_s > 0 and not config.loop.multiplayer  # 激奏舞台的演奏画面没有暂停按钮
         # 暂停按钮：演奏中确认还在演奏画面（PlayGuard），同步首音符时分辨开场演出（见 player/sync.py）
-        self.pause_template = None if config.loop.arena else load_template()
+        self.pause_template = None if config.loop.multiplayer else load_template()
         self.guard_template = self.pause_template if guard else None
         if guard and self.guard_template is None:
             logger.warning("找不到 %s，演奏中不检查是否离开了演奏画面", TEMPLATE_PATH)

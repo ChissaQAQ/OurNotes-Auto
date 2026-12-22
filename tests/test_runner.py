@@ -195,6 +195,40 @@ def test_split_play_at_game_day_boundary(tmp_path):
     assert store.play_seconds(r.cfg.device.package, game_day(boundary)) == 10
 
 
+def test_date_change_rechecks_song_without_advancing(tmp_path):
+    from ournotes_auto.runner import GameDateChanged
+
+    runner, nav, store = make(tmp_path)
+    runner.cfg.loop.max_plays = 1
+    runner.cfg.loop.max_failures = 1
+    start = nav.start_live
+
+    def change_once(lb_short):
+        nav.start_live = start
+        raise GameDateChanged()
+
+    nav.start_live = change_once
+    stats = runner.run()
+    assert stats.plays == 1 and stats.failures == 0
+    assert nav.calls == ["ensure:expert", "ensure:expert", "start:zero", "result", "leave"]
+    assert len(store.history()) == 1
+
+
+def test_date_change_retry_bounded(tmp_path):
+    from ournotes_auto.runner import GameDateChanged
+
+    runner, nav, store = make(tmp_path)
+    runner.cfg.loop.max_failures = 1
+
+    def stuck(lb_short):
+        raise GameDateChanged()
+
+    nav.start_live = stuck
+    stats = runner.run()
+    assert stats.plays == 0 and stats.failures == 1
+    assert nav.calls.count("ensure:expert") == 2
+
+
 def test_failure_after_play_is_error(tmp_path):
     r, nav, _ = make(tmp_path)
     start = nav.start_live
@@ -1250,6 +1284,51 @@ def test_arena_plays_rough_sync(tmp_path):
     runner.cfg.loop.max_plays = 1
     runner.run()
     assert "retry" in nav.calls and runner.session.retries == [False, True]
+
+
+def test_arena_selected_retries_same_band_before_matching(tmp_path):
+    class RetryNav(ArenaNav):
+        attempts = 0
+
+        def arena_select_band(self, band):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise NavigationError("切换失败")
+            super().arena_select_band(band)
+
+    runner, nav, store = make_arena(tmp_path, nav=RetryNav())
+    runner.cfg.loop.arena_band = "selected"
+    runner.cfg.loop.arena_bands = "dumbrock,mewtype"
+    runner.source = make_source(runner.cfg)
+    runner.run()
+    assert nav.attempts == 3
+    assert [a.band for a in store.arena_history()] == ["mewtype", "dumbrock"]
+
+
+@pytest.mark.parametrize("band", ["mygo", None])
+def test_arena_selected_rechecks_after_lb_wait(tmp_path, band):
+    runner, nav, _ = make_arena(tmp_path)
+    runner.cfg.loop.arena_band = "selected"
+    runner.cfg.loop.arena_bands = "avemujica,mewtype"
+    runner.source = make_source(runner.cfg)
+    assert runner._advance(True)
+    nav.band = band
+    with pytest.raises(NavigationError, match="重新选队"):
+        runner.play_once()
+    assert not any(c.startswith("arena:") for c in nav.calls)
+    assert runner._advance(False) and nav.band == "avemujica"
+
+
+def test_gekiso_does_not_switch_bands_or_record_rank(tmp_path):
+    runner, nav, store = make_arena(tmp_path, max_plays=2)
+    runner.cfg.loop.arena = False
+    runner.cfg.loop.gekiso = True
+    runner.cfg.loop.arena_band = "selected"
+    runner.source = make_source(runner.cfg)
+    nav.arena_band = lambda: pytest.fail("普通对战不读段位乐队")
+    runner.run()
+    assert runner.stats.plays == 2 and not list(store.arena_history())
+    assert nav.calls.count("ready") == 2 and not any(c.startswith("band:") for c in nav.calls)
 
 
 def test_arena_rotate_bands(tmp_path):

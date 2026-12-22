@@ -246,5 +246,5 @@ def test_ensure_shortcut_skips_dev_and_broken(tmp_path, monkeypatch):
     """开发目录（没有 release.json）、包里没有 pythonw.exe：不建。"""
     monkeypatch.setattr(stats_window.subprocess, "run", lambda *a, **k: pytest.fail("不该建快捷方式"))
     assert stats_window.ensure_shortcut(tmp_path) is False
-    release.write_json(tmp_path / release.RELEASE_FILE, {"ui": "mfaa", "files": {}})
+    release.write_json(tmp_path / release.RELEASE_FILE, {"ui": "mxu", "files": {}})
     assert stats_window.ensure_shortcut(tmp_path) is False

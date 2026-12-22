@@ -33,15 +33,13 @@
 
 ## 빠른 시작
 
-1. [Releases](https://github.com/ChissaQAQ/OurNotes-Auto/releases/latest)에서 압축 파일 하나를 다운로드해 압축을 풉니다. Python은 설치할 필요가 없습니다. 두 UI는 기능이 같으니 아무거나 고르세요:
+1. [Releases](https://github.com/ChissaQAQ/OurNotes-Auto/releases/latest)에서 `OurNotes-Auto-<버전>-win-x64-MXU.zip` 파일을 내려받아 별도 폴더에 압축을 풉니다. Python이 포함되어 있습니다.
 
-   | 압축 파일 | UI | 추가로 필요한 것 |
-   |---|---|---|
-   | `OurNotes-Auto-<버전>-win-x64-MFAA.zip` | [MFAAvalonia](https://github.com/SweetSmellFox/MFAAvalonia) | .NET 10 데스크톱 런타임(패키지의 `DependencySetup_依赖库安装_win.bat`으로 한 번에 설치 가능) |
-   | `OurNotes-Auto-<버전>-win-x64-MXU.zip` | [MXU](https://github.com/MistEO/MXU) | WebView2(Windows 10/11에는 보통 기본 포함) |
+   MXU에는 [VC++ 2015–2022 런타임](https://aka.ms/vs/17/release/vc_redist.x64.exe)과 WebView2(Windows 10/11에는 보통 기본 포함)가 필요합니다.
 
-   두 UI 모두 [VC++ 2015–2022 런타임](https://aka.ms/vs/17/release/vc_redist.x64.exe)이 필요합니다.
-2. `MFAAvalonia.exe` 또는 `mxu.exe`를 실행하고, 처음 열 때 나오는 사용 안내를 먼저 끝까지 읽으세요.
+   > 앞으로 MXU만 지원합니다. MFAA 사용자는 기존 버전의 통계 및 업적에서 백업을 내보낸 뒤 MXU로 가져오세요. 기존 폴더를 유지하고 기기와 작업은 다시 설정하세요.
+
+2. `mxu.exe`를 실행하고, 처음 열 때 나오는 사용 안내를 먼저 끝까지 읽으세요.
 3. 연결 설정에서 「MuMu 에뮬레이터」와 사용할 인스턴스를 고릅니다(n번째 인스턴스의 adb 주소는 `127.0.0.1:16384+32n`).
 4. 작업을 체크하고 옵션을 설정한 뒤 시작합니다. 게임은 홈 화면이나 프리 라이브 곡 선택 화면에 있으면 되고, 꺼져 있어도 됩니다. 「게임 종료」, 「통계 창 열기」, 「알림 테스트」를 뺀 나머지 작업은 먼저 게임을 실행하고(이미 켜져 있으면 그대로 사용), 타이틀 화면·로그인 보너스·공지를 지나 게임에 들어갑니다.
 
@@ -99,4 +97,4 @@ Copyright (C) 2026 ChissaQAQ
 - [autodori](https://github.com/EvATive7/autodori): 설계 참고(GPLv3). 이 프로젝트는 그 코드를 복사하지 않았습니다
 - [bdon.moe](https://bdon.moe/) 채보 사이트, [haneoka.org](https://haneoka.org/) 국제 서버 곡명 데이터(함께 들어 있는 곡명표는 여기서 정리한 것이며, 실행 중에는 접속하지 않습니다)
 - [MaaFramework](https://github.com/MaaXYZ/MaaFramework), [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)과 [MaaCommonAssets](https://github.com/MaaXYZ/MaaCommonAssets)(OCR 모델)
-- GUI: [MFAAvalonia](https://github.com/SweetSmellFox/MFAAvalonia), [MXU](https://github.com/MistEO/MXU)
+- GUI: [MXU](https://github.com/MaaXYZ/MXU)

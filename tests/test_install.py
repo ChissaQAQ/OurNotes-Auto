@@ -88,19 +88,12 @@ def test_setting_only_for_mxu(tmp_path):
         "./python/python.exe",
         ["./agent/main.py"],
     )
-    # MFAA 2.16.2 读到 setting 会连接卡住
-    assert "setting" not in _written(tmp_path, "mfaa")
     assert "setting" not in json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))
 
 
 def test_icon(tmp_path):
-    # MXU 读 interface.json 的 icon（相对项目根目录，组装后 docs 在同一位置）；MFAA 读 Assets/logo.ico
     iface = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))
     assert (ROOT / iface["icon"]).is_file()
-    install.install_icon(tmp_path / "mfaa", "mfaa")
-    assert (tmp_path / "mfaa" / "Assets" / "logo.ico").read_bytes() == install.ICON.read_bytes()
-    install.install_icon(tmp_path / "mxu", "mxu")
-    assert not (tmp_path / "mxu").exists()
 
 
 def test_release_copy_skips_extra_ocr_models(tmp_path):
@@ -117,21 +110,18 @@ def test_release_copy_skips_extra_ocr_models(tmp_path):
 # ---------------------------------------------------------------- 运行环境指纹与 release.json
 
 
-@pytest.mark.parametrize("kind", ["mxu", "mfaa"])
-def test_runtime_info(tmp_path, project, kind):
+def test_runtime_info(tmp_path, project):
+    kind = "mxu"
     out = tmp_path / "out"
     _write(out, install.UIS[kind][0], "exe")
-    _write(out, "Assets/logo.ico", "ico")
     _write(out, "resource/model/ocr/det.onnx", "det")
     info = install.runtime_info(out, kind)
     keys = {"ui", "python", "deps", "model", "layout", "files"}
-    assert set(info) == (keys | {"icon"} if kind == "mfaa" else keys)  # MXU 的图标在 interface.json 里，不算
+    assert set(info) == keys
     assert info["ui"] == release.sha256_file(out / install.UIS[kind][0])
     assert info["python"] == f"{sys.version_info.major}.{sys.version_info.minor}"
     assert info["model"] == release.tree_digest(out, release.MODEL_DIR) != release.tree_digest(tmp_path / "nope", release.MODEL_DIR)
     assert info["layout"] == release.LAYOUT and HEX64.fullmatch(info["deps"])
-    if kind == "mfaa":
-        assert info["icon"] == release.sha256_file(out / "Assets" / "logo.ico")
     # 分档时直接比较 release.json 和 update.json 里的指纹：写进去再读出来要一样，重算也一样
     assert json.loads(json.dumps(info)) == info == install.runtime_info(out, kind)
 
@@ -193,8 +183,8 @@ def test_runtime_info_detects_dll_and_python_changes(tmp_path, project):
     assert install.runtime_info(tmp_path, "mxu")["files"] != python_changed  # 依赖本身的文件照算
 
 
-@pytest.mark.parametrize("kind", ["mxu", "mfaa"])
-def test_release_writes_release_json(tmp_path, monkeypatch, project, kind):
+def test_release_writes_release_json(tmp_path, monkeypatch, project):
+    kind = "mxu"
     out = tmp_path / "dist" / kind
     _write(out, "config/config.yaml")  # 在已有的目录上重新组装：用户数据
     _write(out, f"{release.UPDATE_DIR}/status.json", "{}")
@@ -228,26 +218,29 @@ def test_release_writes_release_json(tmp_path, monkeypatch, project, kind):
     assert info["top"] == sorted({p.name for p in out.iterdir()} - release.USER_DIRS)
     assert {release.RELEASE_FILE, install.PY_DIR, install.UIS[kind][0], f"LICENSE-{kind.upper()}", "lib", "agent", "resource"} <= set(info["top"])
     assert {"config", "cache"}.isdisjoint(info["top"])
-    # MFAA 首次启动用的预设配置：关掉不支持的资源更新检查；放在用户数据目录里，不在更新的文件清单和运行环境指纹里
-    template = out / "config" / "config.template.json"
-    if kind == "mfaa":
-        assert json.loads(template.read_text(encoding="utf-8")) == {"EnableCheckVersion": False, "EnableAutoUpdateResource": False}
-    else:
-        assert not template.exists()
+    assert not (out / "config" / "config.template.json").exists()
     assert (out / "config/config.yaml").read_text(encoding="utf-8") == "x"
 
 
-def test_release_files_same_for_both_uis(tmp_path, monkeypatch, project):
-    """两种界面的 app 层清单一样（tools/make_update.py 要求），interface.json 的版本号、Agent 命令、setting 不算。"""
-    mxu_out = _release(tmp_path, monkeypatch, "mxu", "v1.2.3")
-    mfaa_out = _release(tmp_path, monkeypatch, "mfaa", "v2.0.0")
-    mxu, mfaa = release.read_release(mxu_out), release.read_release(mfaa_out)
-    assert mxu["files"] == mfaa["files"] and mxu["runtime"] != mfaa["runtime"]
-    mxu_iface = json.loads((mxu_out / "interface.json").read_text(encoding="utf-8"))
-    mfaa_iface = json.loads((mfaa_out / "interface.json").read_text(encoding="utf-8"))
-    assert (mxu_iface["version"], mfaa_iface["version"]) == ("v1.2.3", "v2.0.0")
-    assert "setting" in mxu_iface and "setting" not in mfaa_iface
-    assert mxu_iface["agent"]["child_exec"] == mfaa_iface["agent"]["child_exec"] == release.AGENT_EXEC
+def test_inconsistent_maafw_leaves_native_libraries_alone(tmp_path, monkeypatch):
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "v5.14.0")
+    dll = _write(tmp_path, "maafw/MaaFramework.dll", "original")
+    with pytest.raises(SystemExit, match="不一致"):
+        install.install_maafw(tmp_path, "mxu")
+    assert dll.read_text(encoding="utf-8") == "original"
+
+
+def test_reject_legacy_frontend(tmp_path):
+    _write(tmp_path, "MFAAvalonia.exe")
+    with pytest.raises(SystemExit, match="mxu.exe"):
+        install.ui_kind(tmp_path)
+
+
+def test_never_overwrite_legacy_install(tmp_path, monkeypatch, project):
+    old = _write(tmp_path / "dist/mxu", "MFAAvalonia.exe", "old")
+    with pytest.raises(SystemExit, match="独立目录"):
+        _release(tmp_path, monkeypatch, "mxu")
+    assert old.read_text(encoding="utf-8") == "old"
 
 
 def test_dev_mode_no_release_json(tmp_path, monkeypatch, project):

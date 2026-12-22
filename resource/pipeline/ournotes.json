@@ -41,6 +41,11 @@
             "challenge_cost": 200,
             "arena_difficulty": "expert",
             "arena_band": "current",
+            "arena_pick_mygo": false,
+            "arena_pick_avemujica": false,
+            "arena_pick_mewtype": false,
+            "arena_pick_millsage": false,
+            "arena_pick_dumbrock": false,
             "arena_games_per_band": 1,
             "account": "",
             "daily_studio": true,
@@ -191,6 +196,15 @@
                 "custom_action_param": {
                     "task": "trial_idle"
                 }
+            }
+        }
+    },
+    "OurNotes_Gekiso": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "OurNotesRun",
+                "custom_action_param": { "task": "gekiso" }
             }
         }
     },

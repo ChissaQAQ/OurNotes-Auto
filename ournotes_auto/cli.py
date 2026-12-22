@@ -310,6 +310,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-v", "--verbose", action="count", default=0, help="输出调试日志")
     p.add_argument("--json-log", action="store_true", help="控制台日志改为每行一条 JSON，输出到标准输出")
     p.add_argument("--stdin-stop", action="store_true", help="从标准输入读到 stop 或输入关闭时停止任务")
+    p.add_argument("--start-mumu", action="store_true", help="启动配置中的 MuMu 实例，等 Android 就绪后执行游戏任务")
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -464,6 +465,11 @@ def _main(argv: list[str], label: str | None = None) -> int:
     started = time.monotonic()
     args.summary = ""  # 连续演奏的局数、FC、AP，完成时推送
     try:
+        if args.start_mumu and args.command in ("start", "run", "switch-account", "daily", "ads"):
+            from .device.mumu_start import ensure_started
+
+            if not ensure_started(cfg.device, args.stop.is_set):
+                return 130
         code = int(args.func(cfg, args) or 0)
     except SetupError as e:
         logger.error("%s", e)

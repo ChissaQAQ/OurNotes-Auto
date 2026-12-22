@@ -75,6 +75,10 @@ class NavigationError(RuntimeError):
     pass
 
 
+class GameDateChanged(NavigationError):
+    """点击 LIVE START 时游戏换日，尚未进入演奏，重新登录后可重试。"""
+
+
 class ScreenFrozen(NavigationError):
     """停在认不出的画面上、画面一直不动（多半是没见过的页面或弹窗在等人操作），重试也没用。"""
 
@@ -423,7 +427,7 @@ class Runner:
 
     def play_once(self) -> PlayResult | None:
         self.nav.ensure_band_confirm(self.source.difficulty)
-        if self.cfg.loop.arena:
+        if self.cfg.loop.multiplayer:
             return self._play_arena()
         lb_short = self._lb_short()
         if self.cfg.loop.use_skip and not (self.cfg.loop.challenge or self.cfg.loop.trial):
@@ -464,8 +468,17 @@ class Runner:
         """激奏舞台一局：开始匹配，在难度选择页认歌、取谱面，准备完毕后演奏，结算后记下乐队、名次、段位分和判定数
         （``arena.jsonl``）。认不出歌、谱面站没有谱面时这局不演奏，照样走完（对局开始后退不出去）；
         演奏中没有暂停，同步失败也不能重试，等歌放完。"""
-        band = self.nav.arena_band()
-        logger.info("激奏舞台：开始匹配（乐队 %s）", band or "认不出")
+        from .sources import ArenaBands
+
+        band = None if self.cfg.loop.gekiso else self.nav.arena_band()
+        # 等 LB 恢复后会跳过选队，匹配前再核对一次，避免误打其他乐队。
+        expected = self.source.required_band if isinstance(self.source, ArenaBands) else None
+        if expected and band != expected:
+            raise NavigationError(f"指定乐队轮换要求 {expected}，当前乐队 {band or '认不出'}，重新选队")
+        if self.cfg.loop.gekiso:
+            logger.info("激奏演出：自由对战，使用当前编队")
+        else:
+            logger.info("激奏舞台：开始匹配（乐队 %s）", band or "认不出")
         self._status("match", band or "")
         started = self.clock()
         try:
@@ -496,21 +509,22 @@ class Runner:
             arena = self.nav.read_arena_result((chart.judged_count or None) if chart else None)
             rc = arena.counts
             result = None if outcome is None or rc is None else self._record(outcome, rc)
-            self.store.append_arena(
-                ArenaResult(
-                    band=band,
-                    placement=arena.placement,
-                    ap_gain=arena.ap_gain,
-                    ap_total=arena.ap_total,
-                    lb_cost=arena.lb_cost,
-                    title=label.title,
-                    music_id=None if song is None else song.music_id,
-                    played=outcome is not None,
-                    score=None if rc is None else rc.score,
-                    **({} if rc is None else {j: rc.counts.get(j) for j in JUDGEMENTS}),
-                    **({} if result is None else {"timestamp": result.timestamp}),  # 统计按时间认出这局的演奏记录
+            if self.cfg.loop.arena:
+                self.store.append_arena(
+                    ArenaResult(
+                        band=band,
+                        placement=arena.placement,
+                        ap_gain=arena.ap_gain,
+                        ap_total=arena.ap_total,
+                        lb_cost=arena.lb_cost,
+                        title=label.title,
+                        music_id=None if song is None else song.music_id,
+                        played=outcome is not None,
+                        score=None if rc is None else rc.score,
+                        **({} if rc is None else {j: rc.counts.get(j) for j in JUDGEMENTS}),
+                        **({} if result is None else {"timestamp": result.timestamp}),  # 统计按时间认出这局的演奏记录
+                    )
                 )
-            )
             self.source.done(song, diff, result)
             self._finish(result)
         return result
@@ -578,16 +592,16 @@ class Runner:
         while True:
             interrupted = False
             try:
-                return self.session.play(chart, self.stop, retry=retries > 0, rough_ok=self.cfg.loop.arena)
+                return self.session.play(chart, self.stop, retry=retries > 0, rough_ok=self.cfg.loop.multiplayer)
             except (SyncFailed, SyncTimeout, LifeDepleted, PlayInterrupted) as e:
                 interrupted = isinstance(e, PlayInterrupted)
-                if isinstance(e, NoFirstNote) and retries > 0 and not self.cfg.loop.arena and not self.stop.is_set():
+                if isinstance(e, NoFirstNote) and retries > 0 and not self.cfg.loop.multiplayer and not self.stop.is_set():
                     why = f"{e}{self._shot('no_first_note')}"  # 留一张这时的画面，事后好看是哪里不对劲
                     self._give_up(why)
                     self._restart_abnormal(why)  # 重启了就抛出 NavigationError
                     logger.error("本局放弃：%s", why)  # 没法重启游戏：不再试了，等歌曲放完
                     return None
-                if retries >= self.cfg.loop.sync_retries or self.cfg.loop.arena or self.stop.is_set():
+                if retries >= self.cfg.loop.sync_retries or self.cfg.loop.multiplayer or self.stop.is_set():
                     if interrupted:
                         # 暂停菜单、闪退后的桌面等交给下一局开头的导航处理
                         raise NavigationError(str(e)) from e
@@ -619,7 +633,7 @@ class Runner:
     def _give_up(self, why: object) -> None:
         """这首歌打不成了，不会再有成绩：「停止时打完当前这首」不用再等它放完——收到过停止请求就立即停止
         （抛出 NavigationError），之后才来的停止请求也立即生效。激奏舞台的对局退不出去，照旧等这局结束。"""
-        if self.gate is None or self.cfg.loop.arena or not self.gate.give_up():
+        if self.gate is None or self.cfg.loop.multiplayer or not self.gate.give_up():
             return
         logger.warning("这首歌打不成了（%s），不等它放完，立即停止", why)
         raise NavigationError("已停止")
@@ -709,8 +723,8 @@ class Runner:
         return result
 
     def _advance(self, first: bool) -> bool:
-        """指定歌单选曲失败交给外层重试，其他模式可继续打当前曲目。"""
-        from .sources import SongList
+        """指定歌单或指定乐队轮换选取失败时交给外层重试，其他模式可继续打当前曲目。"""
+        from .sources import ArenaBands, SongList
 
         self._status("select")
         try:
@@ -726,7 +740,7 @@ class Runner:
                 logger.error("连续换歌失败 %d 次，停止", self._change_failures)
                 self.stats.reason = "连续换歌失败"
                 return False
-            if isinstance(self.source, SongList):
+            if isinstance(self.source, SongList) or (isinstance(self.source, ArenaBands) and self.source.required_band):
                 raise
             return True
         self._change_failures = 0
@@ -957,7 +971,8 @@ class Runner:
         if since is None or self.clock() - since < ARENA_NO_MATCH_S:
             return False
         logger.warning(
-            "激奏舞台 %.0f 分钟都没有匹配到对局（这个时段可能没人），结束，接着跑后面的任务", (self.clock() - since) / 60
+            "%s %.0f 分钟都没有匹配到对局（这个时段可能没人），结束，接着跑后面的任务",
+            "激奏演出" if self.cfg.loop.gekiso else "激奏舞台", (self.clock() - since) / 60,
         )
         try:
             self.nav.go_home()
@@ -1113,6 +1128,12 @@ class Runner:
                     wait_lb = False
                 started = self.clock()
                 try:
+                    result = self.play_once()
+                except GameDateChanged:
+                    # 不推进歌单。重新确认曲目、难度和 LB，只重试一次，连续换日仍按异常处理。
+                    if self.stop.is_set():
+                        break
+                    self._check_rerun()
                     result = self.play_once()
                 finally:
                     self._count_play(self.clock() - started)

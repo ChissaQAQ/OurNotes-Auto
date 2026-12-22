@@ -1,4 +1,4 @@
-"""MaaFramework Agent：让 MFAAvalonia / MXU 等通用界面调用本工具。
+"""MaaFramework Agent：让 MXU 调用本工具。
 
 界面按 ``interface.json`` 启动 ``agent/main.py``，任务节点执行自定义动作 ``OurNotesRun``。
 动作把任务名、界面选项（写在参数节点的 ``attach`` 里）和界面连接的模拟器交给一个

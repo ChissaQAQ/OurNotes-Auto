@@ -1,3 +1,16 @@
+# What's New in v0.3.0
+
+**This upgrade requires a full download and restart. Hot updates are unavailable for this release.** Only MXU builds will be available going forward. MFAA users should export a backup from Stats & Achievements before migrating and set up their device and tasks again.
+
+- Play Gekiso Live Free Battles with your current lineup.
+- In Arena, choose Specified Band Rotation and expand the list to select multiple bands.
+- Updated MXU to v2.13.1 and MaaFramework to v6.0.0. Shortened task and option descriptions.
+- Improved event banner detection and recovery from unfamiliar screens. Fewer diagnostic screenshots are saved.
+- Fixed Arena results getting stuck after promotions or demotions and false failures at the daily reset.
+- Use `--start-mumu` on the command line to start MuMu automatically. Off by default.
+
+See https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.3.0
+
 # What's New in v0.2.8.9
 
 - If an account switch fails, subsequent tasks for that account are skipped. Playlists now check the song and difficulty before playing or skipping.

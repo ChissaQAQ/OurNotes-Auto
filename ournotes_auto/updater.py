@@ -3,7 +3,7 @@
     cache/update/runner/pythonw.exe cache/update/runner/updater.py <包根目录>
 
 用复制到 runner 目录的嵌入式 Python 运行、只用标准库，界面和 Agent 退出、整包替换 python 目录都不影响它；
-启动后发现自己在界面的作业对象里（MFAA）就通过 WMI 重新启动一个脱离出去（:func:`escape_job`）。
+启动后发现自己在界面的作业对象里就通过 WMI 重新启动一个脱离出去（:func:`escape_job`）。
 按 Agent 缓存的 update.json（cache/update/manifest.json）和本地的 release.json 分档（release.tier）：
 
 - 热更新：没有演奏进程时（busy 目录里的锁都没人锁）替换文件，下个任务直接用新代码；挂机由 Agent 在安全的时机重启演奏进程。
@@ -230,7 +230,7 @@ class FilesApply:
 class FullApply:
     """整包更新：旧包的条目（release.json 的 ``top``）整个移到 ``backup``，新包的条目移进来。
 
-    用户数据（config、data、cache、debug）和界面运行时自己建的（MFAA 的 appsettings.json、logs 等，不在旧包里）不动。
+    用户数据（config、data、cache、debug）和界面运行时自己建的（不在旧包里）不动。
     """
 
     def __init__(self, root: Path, stage: Path, local: dict, backup: Path):
@@ -341,27 +341,8 @@ def autorun_on(root: Path, ui: str) -> bool:
             if isinstance(data, dict) and (data.get("settings") or {}).get("autoRunOnLaunch"):
                 return True
         return False
-    # MFAA：根目录的 appsettings.json（值都是字符串）；打开时进入上次的实例，「启动前」含脚本（StartupScriptOnly 等）就自动执行
-    settings = release.read_json(root / "appsettings.json")
-    settings = settings if isinstance(settings, dict) else {}
-    if str(settings.get("NoAutoStart", "")).lower() == "true":
-        return False
-    if str(settings.get("GlobalStartEnabled", "")).lower() == "true":
-        return True
-    instance_id = settings.get("Instances.LastActive") or "default"
-    instance = release.read_json(root / "config" / "instances" / f"{instance_id}.json")
-    shared = release.read_json(root / "config" / "config.json")
-    # 实例文件里没有时，MFAA 依次回退到 config.json 的 Instance.<id>.BeforeTask、Instance.default.BeforeTask、BeforeTask
-    for data, key in (
-        (instance, "BeforeTask"),
-        (shared, f"Instance.{instance_id}.BeforeTask"),
-        (shared, "Instance.default.BeforeTask"),
-        (shared, "BeforeTask"),
-    ):
-        if isinstance(data, dict) and key in data:
-            # 和 MFAA 自己进入自动分支的条件一致（RootView.axaml.cs）：Startup 开头的都会启动模拟器或脚本
-            return "Startup" in str(data[key])
-    return False
+    # 无法识别的旧安装不能安全地自动重启。
+    return True
 
 
 class System:
@@ -759,7 +740,7 @@ def in_job() -> bool:
 def escape_job(root: Path) -> bool:
     """通过 WMI 另外启动一个更新器（父进程是 WMI，不在任何作业对象里），成功返回 True。
 
-    MFAA 把 Agent 放进「关闭时结束全部进程」、不允许脱离的作业对象，结束 Agent 时还会连同子进程一起结束；
+    如果宿主把 Agent 放进「关闭时结束全部进程」、不允许脱离的作业对象，结束 Agent 时还会连同子进程一起结束；
     更新器留在那里的话，界面一关就被结束了。
     """
     exe = Path(sys.executable)

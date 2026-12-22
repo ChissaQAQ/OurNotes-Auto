@@ -375,39 +375,8 @@ def test_autorun_mxu(tmp_path):
     assert autorun_on(tmp_path, "mxu")
 
 
-def test_autorun_mfaa(tmp_path):
-    """「启动前」含 Startup 时 MFAA 会自己启动模拟器或脚本，重开界面会把它再拉起来，所以不能自动重开。"""
-    assert not autorun_on(tmp_path, "mfaa")
-    settings = {"Instances.LastActive": "auto", "NoAutoStart": "False", "GlobalStartEnabled": "False"}
-    release.write_json(tmp_path / "appsettings.json", settings)
-    instance = tmp_path / "config/instances/auto.json"
-    for before_task, expected in (("StartupScriptOnly", True), ("StartupSoftwareAndScript", True), ("StartupSoftware", True), ("None", False)):
-        release.write_json(instance, {"BeforeTask": before_task})
-        assert autorun_on(tmp_path, "mfaa") is expected, before_task
-    release.write_json(instance, {"BeforeTask": "StartupScriptOnly"})
-    release.write_json(tmp_path / "appsettings.json", {**settings, "NoAutoStart": "True"})  # 命令行 -noautostart 之类
-    assert not autorun_on(tmp_path, "mfaa")
-    release.write_json(tmp_path / "appsettings.json", {**settings, "GlobalStartEnabled": "True"})
-    release.write_json(instance, {"BeforeTask": "None"})
+def test_unknown_ui_never_auto_restarts(tmp_path):
     assert autorun_on(tmp_path, "mfaa")
-
-
-@pytest.mark.parametrize(
-    "shared, expected",
-    [
-        ({"Instance.auto.BeforeTask": "StartupScriptOnly", "BeforeTask": "None"}, True),
-        ({"Instance.default.BeforeTask": "StartupScriptOnly"}, True),
-        ({"BeforeTask": "StartupSoftwareAndScript"}, True),
-        ({"Instance.auto.BeforeTask": "None", "BeforeTask": "StartupScriptOnly"}, False),
-        ({}, False),
-    ],
-)
-def test_autorun_mfaa_fallback(tmp_path, shared, expected):
-    """实例文件里没有「启动前」时 MFAA 回退到 config.json。"""
-    release.write_json(tmp_path / "appsettings.json", {"Instances.LastActive": "auto"})
-    release.write_json(tmp_path / "config/instances/auto.json", {"InstanceName": "x"})
-    release.write_json(tmp_path / "config/config.json", shared)
-    assert autorun_on(tmp_path, "mfaa") is expected
 
 
 # ---------------------------------------------------------------- 主流程
@@ -464,7 +433,7 @@ def setup(tmp_path, server, monkeypatch):
     root = tmp_path / "pkg"
 
     def make(new=HOT, ui="mxu", runtime=None):
-        local = _package(root, ui=ui, files={**OLD, ("mxu.exe" if ui == "mxu" else "MFAAvalonia.exe"): "ui"})
+        local = _package(root, ui=ui, files={**OLD, release.UI_EXE[ui]: "ui"})
         app = _zip(tmp_path / "srv" / "app.zip", new)
         stage = _tree(tmp_path / "srv" / "files", new)
         server.files["/app.zip"] = app.read_bytes()

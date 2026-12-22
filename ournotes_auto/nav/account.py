@@ -145,7 +145,7 @@ class AccountMixin:
                 if restarted or self.restart_app is None:
                     raise self._fail("没能回到标题画面")
                 logger.info("重启游戏回到标题画面")
-                self.restart_app()
+                self._relaunch()
                 restarted = True
                 self._sleep(3.0)  # 别把重启前的画面当成还在游戏里
                 continue

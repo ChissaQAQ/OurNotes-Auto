@@ -1,7 +1,7 @@
 """Agent 服务：注册自定义动作 ``OurNotesRun``。只在 Agent 进程里导入（导入 maa.agent 会切换到 Agent 服务模式）。
 
 Agent 只转发：把任务名、界面选项和控制器信息交给演奏进程（``python -m ournotes_auto agent-run``），参数转换和演奏
-都在那边。MFAA 的 Agent 常驻、换文件后不会重新加载，所以这里只导入少数几个模块（release.SHELL），其他代码改了热更新就能生效。
+都在那边。这里只导入少数几个模块（release.SHELL），其他代码改了热更新就能生效。
 """
 
 from __future__ import annotations
@@ -35,12 +35,12 @@ SECRET_KEYS = ("notify_target", "account")
 PROXY_PASSWORD = re.compile(r"(?<=:)[^:@/]*(?=@)")  # 代理地址 user:pass@host:port 里的密码，日志里不记
 IDLE_TASKS = ("idle", "arena_idle", "trial_idle")  # 挂机（和 params.IDLE_TASKS 一致）：开着「每天重跑前面的任务」时日期变更后退出（EXIT_RERUN）
 RERUN_KEY = "rerun_daily"  # 「每天重跑前面的任务」开关（attach 里的键）
-RUN_TASKS = ("repeat", "clear_lb", "idle", "ap", "challenge", "trial", "trial_idle", "arena", "arena_idle")  # 同 params.RUN_TASKS
+RUN_TASKS = ("repeat", "clear_lb", "idle", "ap", "challenge", "trial", "trial_idle", "arena", "arena_idle", "gekiso")  # 同 params.RUN_TASKS
 FINISH_KEY = "finish_song_on_stop"  # 「停止时打完当前这首」开关（attach 里的键）：只对连续演奏的任务生效
 FINISH_SONG_MAX_S = 600.0  # 打完这首最多等这么久，还没结束就立即停止
 # 不重跑的任务：挂机本身、不打歌的（打开统计窗口会弹出窗口；退出游戏之后还得再启动）
 NO_RERUN = frozenset((*IDLE_TASKS, "quit", "records", "notify_test"))
-# MFAA 的 Agent 常驻：上一个任务结束这么久以后才开始的任务算新的一次运行（界面上又点了一次开始）；MXU 每次开始都启动新的 Agent
+# 上一个任务结束这么久以后才开始的任务算新的一次运行（界面上又点了一次开始）；MXU 每次开始都启动新的 Agent
 RUN_GAP_S = 60.0
 LAUNCHED_ENV = "OURNOTES_LAUNCHED"  # 这次打开界面的时刻，演奏进程继承（和 charts/bdon.py 一致）
 
@@ -93,8 +93,7 @@ class RunHistory:
             self.tasks.append((task, dict(attach)))
 
     def end(self, stopped: bool, last: bool = False) -> None:
-        """一个任务结束。``last``：开着「每天重跑前面的任务」、不限局数的挂机，出错结束后也清空（MFAA 的 Agent 常驻，
-        一分钟内再点开始时前面的任务不重复记）；限了局数的挂机后面还有任务，不清空。"""
+        """一个任务结束。``last``：开着「每天重跑前面的任务」、不限局数的挂机，出错结束后也清空（一分钟内再点开始时前面的任务不重复记）；限了局数的挂机后面还有任务，不清空。"""
         self._last_end = self.clock()
         if stopped or last:
             self.tasks.clear()
@@ -265,7 +264,7 @@ def _report_memory(out_of_memory: bool) -> None:
 PLACEHOLDERS = {
     # 任务「打开统计窗口」的说明
     "stats.md": "统计页还没有生成：运行一次这个任务或打完一局后，这里会显示累计运行时长、演奏数据和成就"
-    "（MFAA 点一下别的任务再点回来、MXU 打开设置再回来可以刷新）。\n",
+    "（MXU 打开设置再回来可以刷新）。\n",
     # MXU 设置页「统计与成就」卡片
     "stats_mxu.md": "还没有统计：打完一局或运行一次任务「打开统计窗口」后，这里会显示累计运行时长、演奏数据和成就"
     "（重新打开设置可以刷新）。\n",
@@ -360,10 +359,6 @@ def main(argv: list[str] | None = None) -> int:
     if not AgentServer.start_up(argv[-1]):
         logger.error("Agent 服务启动失败")
         return 1
-    try:
-        UPDATE.start_on_launch()  # MFAA 打开界面时也查一次更新
-    except Exception as e:  # noqa: BLE001 - 查不了等任务开始再查，不影响 Agent
-        logger.debug("检查更新失败：%s", e)
     AgentServer.join()
     AgentServer.shut_down()
     return 0

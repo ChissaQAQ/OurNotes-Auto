@@ -376,8 +376,7 @@ def test_page_backup_dialog(tmp_path):
 
 
 def test_md_per_client(tmp_path, monkeypatch):
-    """任务说明：MFAA 放完整统计和打开窗口的链接（有快捷方式时链接到快捷方式），MXU 只放一行总结、指向设置页的卡片
-    （只能打开网址，不放路径），命令行给路径。"""
+    """MXU 显示摘要，命令行保留完整统计与路径。"""
     data = tmp_path / "data"
     store(data, [play()])
     path = (data / PAGE_HTML).resolve()
@@ -390,17 +389,12 @@ def test_md_per_client(tmp_path, monkeypatch):
         refresh(data, now=T0)
         return (data / PAGE_MD).read_text(encoding="utf-8")
 
-    mfaa = md("mfaa")
-    assert mfaa.endswith(f"[在浏览器里打开完整页面](<{path}>)\n") and "点一下别的任务再点回来可以刷新" in mfaa
-    assert "| 1 局 | 1（100.0%） | 1（100.0%） |" in mfaa
-    (tmp_path / "统计与成就.lnk").write_bytes(b"")
-    assert md("MFAAvalonia").endswith(f"[打开统计与成就窗口](<{(tmp_path / '统计与成就.lnk').resolve()}>)\n")
     mxu = md("MXU")
     assert "完整页面：" not in mxu and str(tmp_path) not in mxu and "打开设置再回来可以刷新" in mxu
     assert "**累计运行 " in mxu and "「统计与成就」卡片" in mxu and "| 1 局 |" not in mxu
-    assert stats.BACKUP_TEXT in mfaa and stats.BACKUP_TEXT in mxu and stats.IMPORT_TEXT not in mxu
+    assert stats.BACKUP_TEXT in mxu and stats.IMPORT_TEXT not in mxu
     cli = md("")
-    assert cli.endswith(f"完整页面：{path}\n") and "MFAA 点一下别的任务再点回来、MXU 打开设置再回来可以刷新" in cli
+    assert cli.endswith(f"完整页面：{path}\n") and "重新打开文件可以刷新" in cli
     assert "| 1 局 | 1（100.0%） | 1（100.0%） |" in cli
 
 
@@ -537,7 +531,7 @@ def test_texts_percent_and_yi():
 
 def test_hidden_achievements(tmp_path, monkeypatch):
     """隐藏成就解锁前名字、条件都不露，只显示提示；没写提示的显示「达成后显示」；解锁后照常显示。"""
-    monkeypatch.setenv("PI_CLIENT_NAME", "mfaa")
+    monkeypatch.delenv("PI_CLIENT_NAME", raising=False)
     store(tmp_path, [play(), play(2, great=1, t=60)])
     view = refresh(tmp_path, now=T0)
     assert "one_great" in view.unlocked and "same_chart_100" not in view.unlocked
