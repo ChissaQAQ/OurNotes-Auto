@@ -37,6 +37,7 @@ class DeviceConfig:
     adb_path: str = ""  # 留空则使用 MuMu 自带 adb 或 MaaFramework 自动发现
     adb_serial: str = ""  # 留空则按 MuMu 实例号推算 127.0.0.1:(16384 + 32 * instance)
     package: str = INTL_PACKAGE  # 游戏包名，哪个服由它决定（国际服的两个包名按模拟器里装的自动选，见 adb.resolve_package）
+    server: str = ""  # MXU 选服（auto / intl / jp），留空沿用命令行指定的 package
 
 
 @dataclass

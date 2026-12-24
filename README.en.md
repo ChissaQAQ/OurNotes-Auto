@@ -46,7 +46,7 @@ This software is free and open source; please read the [Terms of Service](TERMS_
 Before use, make sure of the following:
 
 - MuMu Emulator 12, resolution **1280×720**, frame rate at least 60
-- International server, with the game language set to 简体中文, 繁體中文, English or 한국어 (for 한국어, set "Game Language" to 한국어 in the task settings); or the Japanese server (set "Game Language" to "日本語 (Japanese server)"; the client must be installed from Google Play)
+- International server, with the game language set to 简体中文, 繁體中文, English or 한국어 (for 한국어, set "Game Language" to 한국어 in the task settings); or the Japanese server (auto-detection is supported, and the client must be installed from Google Play)
 - In-game "Notes Speed" at **5.00** (be sure to keep it when "Random GREAT" is on; other speeds shift all presses and turn GREATs into GOODs); MV / background off, or switched to a dark, static background; turning down effect and performance levels is recommended
 - Internet access: the package ships with every chart available at release time; songs added later are downloaded at runtime from the chart site `assets.bdon.moe`
 

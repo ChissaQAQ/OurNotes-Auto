@@ -79,24 +79,66 @@ class RunHistory:
         self.tasks: list[tuple[str, dict[str, Any]]] = []
         self.since = 0.0  # 这些任务（最近一轮）开始运行的时刻（Unix 秒），挂机按它算哪天该重跑
         self._last_end = float("-inf")  # 上一个任务结束的时刻
-        self.switch_failed = False
+        self._reset()
 
-    def begin(self, task: str, attach: Mapping[str, Any]) -> None:
+    def _reset(self) -> None:
+        self.tasks.clear()
+        self.failed_accounts: set[str] = set()
+        self.server_failed = False
+        self.server = ""
+
+    def begin(self, task: str, attach: Mapping[str, Any]) -> dict[str, Any]:
         """一个任务开始：离上一个任务结束太久就是新的一次运行，之前的不算。"""
         now = self.clock()
         if now - self._last_end > RUN_GAP_S:
-            self.tasks.clear()
-            self.switch_failed = False
+            self._reset()
         if not self.tasks:
             self.since = now
+        options = dict(attach)
+        options.pop("active_server", None)
+        if task == "switch_server":
+            self.server = str(attach.get("server_target", "")).strip().lower()
+        elif self.server and task not in ("records", "notify_test"):
+            options["active_server"] = self.server
         if task not in NO_RERUN:
-            self.tasks.append((task, dict(attach)))
+            self.tasks.append((task, options))
+        return options
+
+    def prepare(self, task: str, attach: Mapping[str, Any]) -> bool:
+        """切换未确认前不跑依赖它的任务。国际服账号失败不影响显式切到日服。"""
+        if task in ("records", "notify_test"):
+            return True
+        if task == "switch_server":
+            self.server_failed = True
+        elif self.server_failed:
+            logger.error("切换服务器未成功，跳过 %s，等待下一次切换服务器", task)
+            return False
+        elif task not in ("quit", "switch_account") and self.account_server(attach) in self.failed_accounts:
+            logger.error("上次切换账号未成功，跳过 %s，等待下一次切换账号", task)
+            return False
+        return True
+
+    @staticmethod
+    def account_server(attach: Mapping[str, Any]) -> str:
+        return attach.get("active_server") or ("jp" if attach.get("game_language") == "ja" else "intl")
+
+    def finish_switch(self, task: str, attach: Mapping[str, Any], success: bool) -> None:
+        if task == "switch_server":
+            self.server_failed = not success
+            if success and attach.get("server_target") == "jp":
+                self.failed_accounts.discard("jp")
+        elif task == "switch_account":
+            server = self.account_server(attach)
+            if success:
+                self.failed_accounts.discard(server)
+            else:
+                self.failed_accounts.add(server)
 
     def end(self, stopped: bool, last: bool = False) -> None:
         """一个任务结束。``last``：开着「每天重跑前面的任务」、不限局数的挂机，出错结束后也清空（一分钟内再点开始时前面的任务不重复记）；限了局数的挂机后面还有任务，不清空。"""
         self._last_end = self.clock()
         if stopped or last:
-            self.tasks.clear()
+            self._reset()
 
 
 HISTORY = RunHistory()
@@ -130,11 +172,8 @@ class OurNotesRun(CustomAction):
         if proxy:
             logger.debug("网络代理：%s", _hide_password(proxy))
         UPDATE.start(check=_flag(attach, "check_update", True), auto=_flag(attach, "auto_update", True))
-        HISTORY.begin(task, attach)
-        if task == "switch_account":
-            HISTORY.switch_failed = True  # 包括子进程未能启动的情况
-        elif HISTORY.switch_failed and task not in ("quit", "records", "notify_test"):
-            logger.error("上次切换账号未成功，跳过 %s，等待下一次切换账号", task)
+        attach = HISTORY.begin(task, attach)
+        if not HISTORY.prepare(task, attach):
             HISTORY.end(stopped=False)
             UPDATE.report()
             return False
@@ -150,6 +189,7 @@ class OurNotesRun(CustomAction):
         while True:
             result = _work(payload, stopping)
             if result is None:
+                HISTORY.finish_switch(task, attach, False)
                 HISTORY.end(stopped=False, last=_reruns(task, attach))
                 UPDATE.report()
                 return False
@@ -167,8 +207,7 @@ class OurNotesRun(CustomAction):
             payload["rerun_since"] = HISTORY.since
             payload["continues"] = True
         stopped = result.stopped or stopping()
-        if task == "switch_account":
-            HISTORY.switch_failed = stopped or result.returncode != 0
+        HISTORY.finish_switch(task, attach, not stopped and result.returncode == 0)
         HISTORY.end(stopped, last=_reruns(task, attach))
         if stopped:
             logger.info("已停止")
@@ -197,6 +236,10 @@ def _work(payload: dict[str, Any], stopping: Callable[[], bool]) -> WorkerResult
         except UpdateBusyError as e:
             logger.error("%s", e)
             return None
+        if result.server:
+            # 首次自动识别后固定本段的服，跨日重跑不能跟随上一段留在前台的客户端。
+            HISTORY.server = result.server
+            payload["attach"]["active_server"] = result.server
         if result.returncode in (EXIT_UPDATE, EXIT_RERUN) and _flag(payload["attach"], "lb_refill", False):
             # 只更新当前挂机副本。0 在配置里表示无限，额度耗尽或未收到交接时直接关闭。
             left = result.refill_left
@@ -222,20 +265,22 @@ def _rerun(context: Context, stopping: Callable[[], bool]) -> bool:
     for i, (task, attach) in enumerate(tasks, 1):
         if stopping():
             return False
-        if task == "switch_account":
-            HISTORY.switch_failed = True
-        elif HISTORY.switch_failed:
-            logger.error("切换账号未成功，跳过 %s", task)
+        if task != "switch_server" and attach.get("game_language") == "auto" and not attach.get("active_server"):
+            logger.warning("首次运行未识别到服务器，跳过重跑 %s", task)
+            continue
+        if not HISTORY.prepare(task, attach):
             continue
         logger.info("重跑挂机前面的任务（%d/%d）", i, len(tasks))
         result = _work({"task": task, "attach": attach, "controller": _controller_info(context), "continues": True}, stopping)
+        HISTORY.finish_switch(task, attach, result is not None and not result.stopped and result.returncode == 0)
         if result is not None and not result.stopped and not stopping():
             _report_exit(result)
-            if task == "switch_account":
-                HISTORY.switch_failed = result.returncode != 0
         if result is not None and result.stopped:
             return False
-    if HISTORY.switch_failed:
+    if HISTORY.server_failed:
+        logger.error("无法确认最后一个服务器，停止挂机")
+        return False
+    if (HISTORY.server or "intl") in HISTORY.failed_accounts:
         logger.error("无法确认最后一个账号，停止挂机")
         return False
     return True

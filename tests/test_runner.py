@@ -1828,27 +1828,44 @@ def with_gate(runner):
     return runner, gate
 
 
-@pytest.mark.parametrize("where", ["start_live", "play", "read_result"])
-def test_stop_after_song_finishes_it(tmp_path, where):
-    """打歌时点停止：这首打完、记下成绩、离开结算页后停止；不算失败，不再换歌，不恢复选曲页的设置。"""
+@pytest.mark.parametrize("where", ["start_live", "play", "read_result", "leave_result"])
+def test_stop_outside_note_execution(tmp_path, where):
+    """准备、同步、读成绩和离开结算时点停止都立即生效。已落盘的成绩不丢失。"""
     runner, nav, store = make(tmp_path)
-    nav.diff = "hard"
     runner.cfg.loop.max_plays = 0
-    runner.source = src = ApSource(songs=5)
     runner, gate = with_gate(runner)
     target = runner.session if where == "play" else nav
     method = getattr(target, where)
 
     def requested(*a, **kw):
-        assert gate.request() is True and not runner.stop.is_set()  # 正在打歌：先不停
+        assert not gate.request() and runner.stop.is_set()
         return method(*a, **kw)
 
     setattr(target, where, requested)
     stats = runner.run()
-    assert stats.plays == 1 and stats.failures == 0 and runner.stop.is_set() and not gate.in_song
-    assert nav.calls == ["ensure:hard", "start:zero", "result", "leave"]
-    assert len(store.history()) == 1
-    assert src.log == [("advance", True), ("done", 100008, "hard", True, True)]
+    assert runner.stop.is_set() and not gate.in_song
+    assert stats.plays == len(store.history()) == int(where == "leave_result")
+    assert stats.failures == 0 and "leave" not in nav.calls
+    assert nav.calls.count("ensure:expert") == 1
+
+
+@pytest.mark.parametrize("arena", [False, True])
+def test_finish_at_last_note_does_not_enter_results(tmp_path, arena):
+    runner, nav, store = make_arena(tmp_path) if arena else make(tmp_path)
+    runner, gate = with_gate(runner)
+    play = runner.session.play
+
+    def requested(*args, **kwargs):
+        with runner.session.gate.song():
+            assert gate.request() and not runner.stop.is_set()
+            return play(*args, **kwargs)
+
+    runner.session.play = requested
+    stats = runner.run()
+    assert runner.stop.is_set() and not gate.in_song
+    assert stats.plays == stats.failures == 0
+    assert not {"result", "arena_result", "leave"}.intersection(nav.calls)
+    assert not store.history() and not store.arena_history()
 
 
 def test_stop_after_song_outside_song(tmp_path):
@@ -1873,9 +1890,10 @@ def test_stop_after_song_then_hard_stop(tmp_path):
     runner, gate = with_gate(runner)
 
     def play(chart, stop=None, retry=False, rough_ok=False):
-        assert gate.request() is True
-        runner.stop.set()
-        raise InterruptedError("同步被中止")
+        with gate.song():
+            assert gate.request() is True
+            runner.stop.set()
+            raise InterruptedError("演奏被中止")
 
     runner.session.play = play
     stats = runner.run()
@@ -1884,42 +1902,20 @@ def test_stop_after_song_then_hard_stop(tmp_path):
 
 
 def test_stop_after_song_error_in_song(tmp_path, caplog):
-    """这首中途出错（如读不到结算）：也算这首结束了，停止，不再开始下一首；记下出错的原因，不报「打完了」。"""
+    """等待停止时演奏被中断，不执行重试，也不记录失败。"""
     runner, nav, store = make(tmp_path)
-    runner.cfg.loop.max_failures = 3
     runner, gate = with_gate(runner)
-    play = runner.session.play
 
-    def requested(chart, stop=None, retry=False, rough_ok=False):
-        gate.request()
-        return play(chart, stop, retry=retry, rough_ok=rough_ok)
+    def interrupted(*args, **kwargs):
+        with gate.song():
+            assert gate.request()
+            raise PlayInterrupted("暂停")
 
-    def broken(expected_total=None):
-        raise NavigationError("读不到结算（截图 x.png）")
-
-    runner.session.play, nav.read_result = requested, broken
-    with caplog.at_level("INFO", logger="ournotes_auto.songgate"):
-        stats = runner.run()
-    assert runner.stop.is_set() and not gate.in_song and stats.plays == 0
-    assert [c for c in nav.calls if c.startswith("start")] == ["start:zero"]
-    assert "这首歌没打完（读不到结算（截图 x.png）），停止" in caplog.text and "打完了" not in caplog.text
-
-
-def test_stop_after_song_retries_sync(tmp_path):
-    """等这首打完时同步失败：照常从头重试（LB 已经花了），打完、记下再停止。"""
-    runner, nav, store = make(tmp_path, fails=1)
-    runner, gate = with_gate(runner)
-    start = nav.start_live
-
-    def requested(lb_short="zero"):
-        assert gate.request() is True
-        return start(lb_short)
-
-    nav.start_live = requested
+    runner.session.play = interrupted
     stats = runner.run()
-    assert runner.session.retries == [False, True] and stats.plays == 1 and stats.failures == 0
-    assert nav.calls == ["ensure:expert", "start:zero", "retry", "result", "leave"] and runner.stop.is_set()
-    assert len(store.history()) == 1
+    assert runner.stop.is_set() and not gate.in_song
+    assert stats.plays == stats.failures == 0 and "retry" not in nav.calls
+    assert "这首歌没打完" in caplog.text
 
 
 def test_stop_after_song_arena_matching(tmp_path):
@@ -1938,21 +1934,21 @@ def test_stop_after_song_arena_matching(tmp_path):
     assert store.arena_history() == []
 
 
-def test_stop_after_song_arena(tmp_path):
-    """激奏舞台匹配到对局之后点停止：打完这局、记下名次再停止。"""
+@pytest.mark.parametrize("where", ["arena_ready", "read_arena_result", "leave_result"])
+def test_arena_stop_outside_notes(tmp_path, where):
+    """多人已匹配时也可停止。只有成绩和段位已写入时才算一局。"""
     runner, nav, store = make_arena(tmp_path)
     runner, gate = with_gate(runner)
-    ready = nav.arena_ready
+    method = getattr(nav, where)
 
-    def requested():
-        assert gate.request() is True and not runner.stop.is_set()
-        ready()
+    def requested(*args, **kwargs):
+        assert not gate.request() and runner.stop.is_set()
+        return method(*args, **kwargs)
 
-    nav.arena_ready = requested
+    setattr(nav, where, requested)
     stats = runner.run()
-    assert stats.plays == 1 and stats.failures == 0 and runner.stop.is_set()
-    assert nav.calls == ["ensure:expert", "arena:zero", "ready", "arena_result", "leave"]
-    assert len(store.history()) == 1 and len(store.arena_history()) == 1
+    assert stats.failures == 0 and "leave" not in nav.calls
+    assert stats.plays == len(store.history()) == len(store.arena_history()) == int(where == "leave_result")
 
 
 def test_stop_after_song_while_waiting_lb(tmp_path):
@@ -1981,7 +1977,7 @@ def test_stop_after_song_maintenance(tmp_path, monkeypatch):
     runner, gate = with_gate(runner)
 
     def read_result(expected_total=None):
-        assert gate.request() is True
+        assert gate.request() is False
         raise ServerMaintenance("服务器维护中")
 
     nav.read_result = read_result
@@ -2029,7 +2025,7 @@ def test_song_gate():
 
 def test_song_gate_race():
     """停止请求正好在开始一首歌时到达（看过没收到请求、还没记下在打歌）：要么这首不开始，
-    要么打完这首再停止；不会开始了又被立即停止（点了 LIVE START 却不打，LB 白花）。"""
+    要么打完这首再停止；首批触控与停止请求由同一把锁决定顺序。"""
     from ournotes_auto.songgate import SongGate
 
     class Racy(SongGate):
@@ -2142,70 +2138,28 @@ def test_no_first_note_in_arena_never_restarts(tmp_path):
 # ---------------------------------------------------------------- 「停止时打完当前这首」：这首打不成了就不再等
 
 
-def test_song_gate_give_up():
-    """这首歌打不成了：收到过停止请求就立即停止；还没收到的，之后一来也立即生效（不再算「正在打歌」）。"""
-    from ournotes_auto.songgate import SongGate
-
-    stop = threading.Event()
-    gate = SongGate(stop)
-    with gate.song():
-        assert gate.request() is True and not stop.is_set()
-        assert gate.give_up() is True and stop.is_set() and not gate.in_song
-        assert gate.give_up() is False  # 已经停了
-
-    stop = threading.Event()
-    gate = SongGate(stop)
-    with gate.song():
-        assert gate.give_up() is False and not stop.is_set() and not gate.in_song
-        assert gate.request() is False and stop.is_set()
+def test_stop_while_paused(tmp_path):
+    gate = with_gate(make(tmp_path)[0])[1]
+    hold = threading.Event()
+    with gate.song(hold):
+        hold.set()
+        assert not gate.request() and gate.stop.is_set()
 
 
-def _request_at_start(nav, gate):
-    start = nav.start_live
-
-    def requested(lb_short="zero"):
-        assert gate.request() is True
-        return start(lb_short)
-
-    nav.start_live = requested
-
-
-def test_stop_after_song_abandoned_stops_at_once(tmp_path, caplog):
-    """等这首打完时重试次数用完了、这局放弃：不等歌曲放完（最长 5 分钟），立即停止；不算失败。"""
-    runner, nav, store = make(tmp_path, fail=True)
+@pytest.mark.parametrize("kwargs", [{"fail": True}, {"timeouts": 99}])
+def test_stop_before_retry_does_not_restart(tmp_path, kwargs):
+    runner, nav, store = make(tmp_path, **kwargs)
     runner, gate = with_gate(runner)
-    _request_at_start(nav, gate)
-    with caplog.at_level("WARNING", logger="ournotes_auto.runner"):
-        stats = runner.run()
-    assert runner.stop.is_set() and not gate.in_song and stats.plays == 0 and stats.failures == 0
-    assert nav.calls == ["ensure:expert", "start:zero", "retry", "retry"]
-    assert "这首歌打不成了" in caplog.text and "立即停止" in caplog.text
+    retry = nav.retry_live
 
+    def requested():
+        assert not gate.request() and runner.stop.is_set()
+        retry()
 
-def test_stop_after_song_abnormal_stops_without_restart(tmp_path):
-    """等这首打完时演奏画面不对劲（重试过还是看不到首音符）：不重启游戏，立即停止（2026-11-17 停不下来的情况）。"""
-    runner, nav, store = make(tmp_path, timeouts=99)
-    runner, gate = with_gate(runner)
-    _request_at_start(nav, gate)
+    nav.retry_live = requested
     stats = runner.run()
-    assert runner.stop.is_set() and stats.plays == 0 and stats.failures == 0
-    assert nav.calls == ["ensure:expert", "start:zero", "retry"]
-
-
-def test_stop_after_song_failed_retry_stops_at_once(tmp_path):
-    """等这首打完时重试不成（不在演奏画面上）：这首打不成了，立即停止，不等结算。"""
-    runner, nav, store = make(tmp_path, fails=1)
-    runner, gate = with_gate(runner)
-    _request_at_start(nav, gate)
-
-    def broken():
-        nav.calls.append("retry")
-        raise NavigationError("没有在演奏画面上（看不到右上角的暂停按钮），不重试")
-
-    nav.retry_live = broken
-    stats = runner.run()
-    assert runner.stop.is_set() and stats.plays == 0 and stats.failures == 0
-    assert nav.calls == ["ensure:expert", "start:zero", "retry"]
+    assert stats.plays == stats.failures == 0
+    assert nav.calls == ["ensure:expert", "start:zero"]
 
 
 def test_stop_request_after_abandon_is_immediate(tmp_path):
@@ -2224,20 +2178,19 @@ def test_stop_request_after_abandon_is_immediate(tmp_path):
     assert nav.calls == ["ensure:expert", "start:zero", "retry", "retry"]
 
 
-def test_stop_after_song_arena_waits_even_when_not_playing(tmp_path):
-    """激奏舞台的对局退不出去：同步失败、这局不打了，也等对局结束、记下名次再停止。"""
+def test_stop_after_arena_sync_failure(tmp_path):
     runner, nav, store = make_arena(tmp_path, fail=True)
     runner, gate = with_gate(runner)
-    ready = nav.arena_ready
+    read = nav.read_arena_result
 
-    def requested():
-        assert gate.request() is True and not runner.stop.is_set()
-        ready()
+    def requested(*a):
+        assert not gate.request() and runner.stop.is_set()
+        return read(*a)
 
-    nav.arena_ready = requested
+    nav.read_arena_result = requested
     stats = runner.run()
-    assert runner.stop.is_set() and nav.calls == ["ensure:expert", "arena:zero", "ready", "arena_result", "leave"]
-    assert stats.plays == 0 and len(store.arena_history()) == 1
+    assert stats.plays == stats.failures == 0 and not store.arena_history()
+    assert "leave" not in nav.calls
 
 
 def test_idle_retries_unavailable_ads_while_waiting_lb(tmp_path):

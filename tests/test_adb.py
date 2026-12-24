@@ -1,8 +1,11 @@
 import subprocess
+import threading
+from unittest.mock import Mock
 
 import pytest
 
 from ournotes_auto.config import INTL_PACKAGE, INTL_PLAY_PACKAGE, JP_PACKAGE, DeviceConfig
+from ournotes_auto.context import SetupError
 from ournotes_auto.device import adb
 
 
@@ -43,6 +46,73 @@ def fake_adb(monkeypatch, installed=(), running=(), error=None, focus=None, pm_t
 
     monkeypatch.setattr(adb, "_runner", runner)
     return calls
+
+
+@pytest.mark.parametrize("installed,running,focus,expected", [
+    ([JP_PACKAGE], [], None, JP_PACKAGE),
+    ([INTL_PLAY_PACKAGE], [], None, INTL_PLAY_PACKAGE),
+    ([JP_PACKAGE, INTL_PACKAGE], [JP_PACKAGE, INTL_PACKAGE], JP_PACKAGE, JP_PACKAGE),
+    ([JP_PACKAGE, INTL_PLAY_PACKAGE], [JP_PACKAGE, INTL_PLAY_PACKAGE], INTL_PLAY_PACKAGE, INTL_PLAY_PACKAGE),
+    ([JP_PACKAGE, INTL_PACKAGE], [INTL_PACKAGE], "launcher", INTL_PACKAGE),
+    ([JP_PACKAGE, INTL_PACKAGE], [JP_PACKAGE], None, JP_PACKAGE),
+    ([INTL_PACKAGE, INTL_PLAY_PACKAGE], [], None, INTL_PACKAGE),
+])
+def test_auto_server(monkeypatch, tmp_path, installed, running, focus, expected):
+    monkeypatch.chdir(tmp_path)
+    fake_adb(monkeypatch, installed, running, focus=focus)
+    cfg = DeviceConfig(server="auto")
+    adb.select_server(cfg)
+    assert cfg.package == expected and cfg.server == ("jp" if expected == JP_PACKAGE else "intl")
+    fake_adb(monkeypatch, error=AssertionError("截图时不能重新选服"))
+    adb.resolve_package(cfg)
+
+
+def test_server_memory_and_ambiguity(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    both = [JP_PACKAGE, INTL_PACKAGE]
+    fake_adb(monkeypatch, both, focus="launcher")
+    with pytest.raises(SetupError, match="切换服务器"):
+        adb.select_server(DeviceConfig(server="auto"))
+    cfg = DeviceConfig(server="jp")
+    adb.select_server(cfg)
+    stop = Mock(is_set=lambda: False, wait=lambda _: False)
+    with pytest.raises(SetupError, match="前台"):
+        adb.confirm_server(cfg, stop)
+    assert not (tmp_path / "data").exists()
+    fake_adb(monkeypatch, both, focus=JP_PACKAGE)
+    adb.confirm_server(cfg, threading.Event())
+    fake_adb(monkeypatch, both)
+    cfg = DeviceConfig(server="auto")
+    adb.select_server(cfg)
+    assert cfg.package == JP_PACKAGE
+    assert adb._last_server("a") != adb._last_server("b")
+    fake_adb(monkeypatch, both, focus=INTL_PACKAGE)
+    cfg = DeviceConfig(server="auto")
+    adb.select_server(cfg)
+    assert cfg.package == INTL_PACKAGE
+    fake_adb(monkeypatch, [INTL_PLAY_PACKAGE], focus=JP_PACKAGE)
+    cfg = DeviceConfig(server="intl", package=JP_PACKAGE)
+    adb.select_server(cfg)
+    assert cfg.package == INTL_PLAY_PACKAGE
+
+
+def test_auto_server_never_guesses(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for options in (dict(pm_timeout=True), dict(installed=["other.sirius"]), dict(
+        installed=[JP_PACKAGE, INTL_PACKAGE], running=[JP_PACKAGE, INTL_PACKAGE]
+    )):
+        calls = fake_adb(monkeypatch, **options)
+        with pytest.raises(SetupError):
+            adb.select_server(DeviceConfig(server="auto"))
+        assert not any(c[0] in ("monkey", "am") for c in calls)
+
+
+def test_pinned_intl_keeps_foreground_package(monkeypatch):
+    both = [INTL_PACKAGE, INTL_PLAY_PACKAGE]
+    fake_adb(monkeypatch, both, both, focus=INTL_PLAY_PACKAGE)
+    cfg = DeviceConfig(server="intl")
+    adb.select_server(cfg)
+    assert cfg.package == INTL_PLAY_PACKAGE
 
 
 def resolved(monkeypatch, package, **kw) -> str:

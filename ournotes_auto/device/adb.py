@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import logging
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from collections import Counter
 from pathlib import Path
 
-from ..config import INTL_PACKAGES, INTL_PLAY_PACKAGE, DeviceConfig
+from .. import release
+from ..config import INTL_PACKAGE, INTL_PACKAGES, INTL_PLAY_PACKAGE, JP_PACKAGE, DeviceConfig
 
 logger = logging.getLogger(__name__)
 
@@ -211,7 +214,88 @@ def stop_app(cfg: DeviceConfig, timeout_s: float = 30.0) -> bool:
     return True
 
 
+def _last_server(serial: str) -> Path:
+    key = hashlib.sha256(serial.encode()).hexdigest()[:16]
+    return Path("data") / f"server-{key}.json"
+
+
+def _auto_package(cfg: DeviceConfig, timeout_s: float) -> str:
+    from ..context import SetupError
+
+    serial, run = _runner(cfg, timeout_s)
+    packages = (*INTL_PACKAGES, JP_PACKAGE)
+    front = (_focus(run, serial) or "").partition("/")[0]
+    if front in packages:
+        return front
+    out = run("-s", serial, "shell", "pm", "list", "packages", "sirius").stdout
+    installed = set(re.findall(r"^package:(\S+)", out.decode("utf-8", "replace"), re.M))
+    choices = [p for p in packages if p in installed]
+    if not choices:
+        raise SetupError(f"模拟器（{serial}）里没有找到国际服或日服，请检查连接的实例和游戏安装情况")
+    if len(choices) == 1:
+        return choices[0]
+    running = [p for p in choices if _running(run, serial, p)]
+    if len(running) == 1:
+        return running[0]
+    choices = running or choices
+    last = release.read_json(_last_server(serial))
+    if last in choices:
+        logger.info("使用这个模拟器上次的游戏版本 %s", last)
+        return last
+    if JP_PACKAGE not in choices:  # 两个都是国际服
+        return cfg.package if cfg.package in choices else choices[0]
+    raise SetupError("国际服和日服都已安装，无法确定要用哪个服。请先打开目标游戏，或在任务前加「切换服务器」")
+
+
+def select_server(cfg: DeviceConfig, timeout_s: float = 15.0) -> None:
+    """在任务检查账号、启动游戏或退出前选定包名。之后截图和重启沿用同一个包名。"""
+    from ..context import SetupError
+
+    if cfg.server == "auto":
+        try:
+            cfg.package = _auto_package(cfg, timeout_s)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise SetupError(f"自动识别服务器失败，请检查模拟器连接或手动选择游戏语言：{e}") from e
+        cfg.server = "jp" if cfg.package == JP_PACKAGE else "intl"
+        logger.info("自动识别到%s（%s）", "日服" if cfg.server == "jp" else "国际服", cfg.package)
+    elif cfg.server == "jp":
+        cfg.package = JP_PACKAGE
+    elif cfg.server == "intl":
+        if cfg.package not in INTL_PACKAGES:
+            cfg.package = INTL_PACKAGE
+        _resolve_intl(cfg, timeout_s)
+    else:
+        raise SetupError(f"未知服务器：{cfg.server}")
+
+
+def confirm_server(cfg: DeviceConfig, stop: threading.Event) -> None:
+    """切服后先核对模拟器焦点，防止启动命令成功但触控仍落在另一个服。"""
+    from ..context import SetupError
+
+    serial, run = _runner(cfg, 5.0)
+    for attempt in range(5):
+        if stop.is_set():
+            return
+        front = (_focus(run, serial) or "").partition("/")[0]
+        if front == cfg.package:
+            path = _last_server(serial)
+            if release.read_json(path) != front:
+                try:
+                    release.write_json(path, front)
+                except OSError as e:
+                    logger.warning("保存上次使用的服务器失败：%s", e)
+            return
+        if attempt < 4 and stop.wait(0.5):
+            return
+    raise SetupError(f"无法确认目标游戏 {cfg.package} 已在模拟器前台（当前为 {front or '未知'}），停止操作")
+
+
 def resolve_package(cfg: DeviceConfig, timeout_s: float = 15.0) -> None:
+    if not cfg.server:  # MXU 已在任务入口选定，命令行按原有规则处理
+        _resolve_intl(cfg, timeout_s)
+
+
+def _resolve_intl(cfg: DeviceConfig, timeout_s: float) -> None:
     """国际服有两个包名（官网 / B 站版、Google Play 版），配置的是其中一个时按模拟器里装的改 ``cfg.package``：
     配置的没装、另一个装了，或者两个都装了、只有另一个在运行，就改用另一个。adb 出错时不改。"""
     if cfg.package not in INTL_PACKAGES:
@@ -225,6 +309,11 @@ def resolve_package(cfg: DeviceConfig, timeout_s: float = 15.0) -> None:
         if other not in installed:
             return
         if cfg.package in installed:
+            if cfg.server == "intl":
+                front = (_focus(run, serial) or "").partition("/")[0]
+                if front in INTL_PACKAGES:
+                    cfg.package = front
+                    return
             if _running(run, serial, cfg.package) or not _running(run, serial, other):
                 return  # 两个都装了：用在运行的那个，都没在运行时照配置
             logger.info("国际服两个版本都装了，正在运行的是 %s，改用它（配置的是 %s）", other, cfg.package)

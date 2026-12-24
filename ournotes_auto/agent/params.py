@@ -16,6 +16,7 @@ from ..sources import ARENA_BAND_MODES, CHALLENGE_COSTS, CHALLENGE_SONG_MODES, D
 PARAM_NODE = "OurNotesParam"  # 界面选项都覆盖到这个节点的 attach 上
 TASKS = {
     "start": "启动游戏",
+    "switch_server": "切换服务器",
     "switch_account": "切换账号",
     "daily": "领取日常",
     "ads": "看广告",
@@ -419,17 +420,26 @@ def global_args(attach: Mapping[str, Any]) -> list[str]:
     return ["--json-log", "--stdin-stop", *(["-v"] if flag(attach, "debug_log") else [])]
 
 
-# 界面选项「游戏语言」→ (loop.ocr_model, device.package)。识别模型是 resource/model/ocr 下的子目录，空为默认模型；
-# 包名空为不改（国际服）。日服的界面是日文，用默认模型就读得出
-GAME_LANGUAGES = {"default": ("", ""), "ko": ("ko_kr", ""), "ja": ("", JP_PACKAGE)}
+GAME_LANGUAGES = {"auto": "auto", "default": "intl", "ko": "intl", "ja": "jp"}
 
 
-def _game_language(attach: Mapping[str, Any]) -> dict[str, str]:
-    """``game_language``（default / ko / ja）；资源是旧版、attach 里没有这一项时不改。"""
-    if "game_language" not in attach:
+def _game_language(task: str, attach: Mapping[str, Any]) -> dict[str, str]:
+    """仅切服任务读取界面上的 server_target。后续任务由 Agent 传入本轮生效的服。"""
+    language = _choice(attach, "game_language", tuple(GAME_LANGUAGES)) if "game_language" in attach else ""
+    if task == "switch_server":
+        server = _choice(attach, "server_target", ("intl", "jp"))
+    elif "active_server" in attach:
+        server = _choice(attach, "active_server", ("intl", "jp"))
+    elif language:
+        server = GAME_LANGUAGES[language]
+    else:
         return {}
-    model, package = GAME_LANGUAGES[_choice(attach, "game_language", tuple(GAME_LANGUAGES))]
-    return {**({"loop.ocr_model": model} if model else {}), **({"device.package": package} if package else {})}
+    settings = {"device.server": server}
+    if server == "jp":
+        settings["device.package"] = JP_PACKAGE
+    elif language == "ko":
+        settings["loop.ocr_model"] = "ko_kr"
+    return settings
 
 
 def _notify(attach: Mapping[str, Any]) -> dict[str, str]:
@@ -478,8 +488,8 @@ def worker_args(task: str, attach: Mapping[str, Any], device: Mapping[str, str])
         return ["records"]
     if task == "notify_test":
         return [*_set_args(_notify(attach)), "notify-test"]
-    language = _game_language(attach)
-    if task == "start":
+    language = _game_language(task, attach)
+    if task in ("start", "switch_server"):
         sets = {**device, "device.touch": _choice(attach, "touch", TOUCH_MODES)}
         tail = ["start"]
     elif task == "quit":

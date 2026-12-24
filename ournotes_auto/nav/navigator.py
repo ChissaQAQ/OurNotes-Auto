@@ -531,6 +531,10 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
 
     # ------------------------------------------------------------ 基础操作
 
+    def _check_stop(self) -> None:
+        if self.stop.is_set():
+            raise NavigationError("已停止")
+
     def _sleep(self, seconds: float) -> None:
         if self.stop.wait(seconds):
             raise NavigationError("已停止")
@@ -563,9 +567,12 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         看到服务器维护页时抛 :class:`ServerMaintenance`（开服之前什么都做不了），要求更新游戏时抛
         :class:`GameUpdateRequired`（要玩家自己去更新），``blocking_ok`` 时照常返回。
         """
+        self._check_stop()
         frame, _ = self.source.grab()
+        self._check_stop()
         self._frame = frame
         items = self._items = self.ocr.read(frame)
+        self._check_stop()
         screen = classify(items)
         # 宣传图文案可能被当成其他页面的标题或按钮，优先按图形识别，保留维护和强制更新提示。
         self._promo_close = None
@@ -784,6 +791,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         w, h = self.source.size
         x, y = round(point[0] * w / DESIGN_W), round(point[1] * h / DESIGN_H)
         logger.debug("点击 %s (%d,%d)", what, x, y)
+        self._check_stop()
         self.touch.tap(x, y)
         self._trace.append(f"({x},{y})")
         self._still_taps += 1
@@ -1107,6 +1115,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         except (OSError, subprocess.SubprocessError) as e:
             logger.debug("检查游戏是否在前台失败：%s", e)
             return False
+        self._check_stop()
         state.last_action = now
         if back:
             state.backed = True  # 即使 ADB 超时也不连按，避免退到桌面
@@ -2060,7 +2069,9 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         """结算页数字有滚动动画：连续两次读数一致才采用。``parse`` 读取 ``self._frame``。"""
         prev = None
         for _ in range(tries):
+            self._check_stop()
             value = parse(items)
+            self._check_stop()
             if value is not None and value == prev:
                 return value
             prev = value
@@ -2082,7 +2093,10 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
     def _read_cells(self, items: list[OcrItem], timing: bool, variant=(0, 0, 0, 0)) -> dict[str, list[int]] | None:
         rows = {}
         for j, rois in result_cells(items, timing, variant).items():
-            nums = [parse_int(self.ocr.read_text(self._frame, roi)) for roi in rois]
+            nums = []
+            for roi in rois:
+                self._check_stop()
+                nums.append(parse_int(self.ocr.read_text(self._frame, roi)))
             if None in nums:
                 return None
             rows[j] = nums
@@ -2128,7 +2142,9 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             logger.warning("未能切换到 FAST/SLOW 显示")
         # 分数、连击只做记录。切换后再读（两种显示都有），这时数字动画肯定结束了
         score = parse_int(self.ocr.read_text(self._frame, RESULT_SCORE_ROI))
+        self._check_stop()
         combo = parse_int(self.ocr.read_text(self._frame, RESULT_COMBO_ROI))
+        self._check_stop()
         if combo is None:
             combo = page_combo
         counts = ResultCounts({j: v[0] for j, v in totals.items()}, {}, {}, score, combo)

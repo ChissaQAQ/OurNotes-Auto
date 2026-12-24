@@ -508,7 +508,7 @@ def test_worker_args_start():
 def test_worker_args_game_language():
     """游戏语言选한국어时用 ko_kr 识别模型（每个任务都要）；默认和旧版资源没有这一项时不改模型。"""
     args = worker_args("start", {"touch": "mumu", "game_language": "ko"}, {})
-    assert args == ["--set", "device.touch=mumu", "--set", "loop.ocr_model=ko_kr", "start"]
+    assert args == ["--set", "device.touch=mumu", "--set", "device.server=intl", "--set", "loop.ocr_model=ko_kr", "start"]
     assert "loop.ocr_model=ko_kr" in worker_args("repeat", {**ATTACH, "game_language": "ko"}, {})
     assert not any("ocr_model" in a for a in worker_args("repeat", {**ATTACH, "game_language": "default"}, {}))
     with pytest.raises(ParamError, match="game_language"):
@@ -518,13 +518,28 @@ def test_worker_args_game_language():
 def test_worker_args_jp():
     """日本語（日服）：换成日服的包名（覆盖控制器给的），识别模型不变；日服不能切换账号。"""
     args = worker_args("start", {"touch": "mumu", "game_language": "ja"}, {"device.package": "x"})
-    assert args == ["--set", "device.package=com.bushiroad.sirius", "--set", "device.touch=mumu", "start"]
+    assert args == ["--set", "device.package=com.bushiroad.sirius", "--set", "device.touch=mumu", "--set", "device.server=jp", "start"]
     args = worker_args("repeat", {**ATTACH, "game_language": "ja"}, {})
     assert "device.package=com.bushiroad.sirius" in args
     assert not any("ocr_model" in a for a in args)
     assert not any("package" in a for a in worker_args("repeat", {**ATTACH, "game_language": "ko"}, {}))
     with pytest.raises(ParamError, match="日服"):
         worker_args("switch_account", {"touch": "mumu", "account": "user_12", "game_language": "ja"}, {})
+
+
+def test_worker_server_override():
+    opts = {"touch": "mumu", "game_language": "auto", "server_target": "intl", "account": "A"}
+    assert "device.server=auto" in worker_args("start", opts, {})
+    assert "device.server=auto" in worker_args("quit", opts, {})
+    assert "device.server=intl" in worker_args("switch_server", dict(opts, game_language="ja"), {})
+    jp = worker_args("switch_server", dict(opts, server_target="jp", game_language="ko"), {})
+    assert "device.server=jp" in jp and "loop.ocr_model=ko_kr" not in jp and jp[-1] == "start"
+    assert "device.server=jp" in worker_args("quit", dict(opts, active_server="jp"), {})
+    assert "device.server=intl" in worker_args("switch_account", dict(opts, active_server="intl", game_language="ja"), {})
+    with pytest.raises(ParamError, match="日服"):
+        worker_args("switch_account", dict(opts, active_server="jp"), {})
+    with pytest.raises(ParamError, match="server_target"):
+        worker_args("switch_server", dict(opts, server_target="other"), {})
 
 
 def test_worker_args_switch_account():
@@ -903,6 +918,9 @@ def test_interface_tasks_match_agent():
     for path in sorted((ROOT / "resource" / "pipeline").glob("*.json")):
         pipeline.update(json.loads(path.read_text(encoding="utf-8")))
     defaults = pipeline[PARAM_NODE]["attach"]
+    assert options["GameLanguage"]["default_case"] == defaults["game_language"] == "auto"
+    assert {c["name"] for c in options["GameLanguage"]["cases"]} == {"auto", "default", "ja", "ko"}
+    assert {c["name"] for c in options["ServerTarget"]["cases"]} == {"intl", "jp"}
     zh = json.loads((ROOT / "locales" / "zh_cn.json").read_text(encoding="utf-8"))
     def overrides(option):
         cases = option.get("cases", [])
@@ -1084,6 +1102,27 @@ def test_agent_run_local_task(cli_main, capsys, monkeypatch):
     assert msgs[0] == "开始打开统计窗口" and msgs[-1] == "打开统计窗口完成"
 
 
+def test_auto_server_before_account_and_quit(cli_main, capsys, monkeypatch, mumu_root):
+    from types import SimpleNamespace
+
+    from ournotes_auto.config import JP_PACKAGE
+    from ournotes_auto.device import adb
+
+    main, _ = cli_main
+    controller = adb_info("127.0.0.1:16416", str(mumu_root / "nx_main" / "adb.exe"))
+    attach = {"game_language": "auto", "account": "A", "touch": "mumu"}
+    monkeypatch.setattr(adb, "_runner", lambda *_: ("test", SimpleNamespace()))
+    monkeypatch.setattr(adb, "_focus", lambda *_: JP_PACKAGE + "/.Main")
+    monkeypatch.setattr(adb, "start_app", lambda *_: pytest.fail("不能为切换账号启动日服"))
+    stopped = []
+    monkeypatch.setattr(adb, "stop_app", lambda cfg: stopped.append(cfg.package))
+    for task, code in [("switch_account", 2), ("quit", 0)]:
+        payload = json.dumps({"task": task, "attach": attach, "controller": controller})
+        assert main(["agent-run", payload]) == code
+        assert "OURNOTES_SERVER=jp" in capsys.readouterr().out.splitlines()
+    assert stopped == [JP_PACKAGE]
+
+
 def test_agent_run_device_task(cli_main, capsys, monkeypatch, mumu_root):
     """要连模拟器的任务：控制器信息换成 device.* 配置交给命令；停止后结束的、为了更新退出的都不显示「完成」。"""
     from ournotes_auto import commands
@@ -1187,6 +1226,8 @@ print(json.dumps({"level": "INFO", "name": "child", "msg": "开始"}), flush=Tru
 print("not json", flush=True)
 if "refill" in sys.argv:
     print("OURNOTES_REFILL=2", flush=True)
+if "server" in sys.argv:
+    print("OURNOTES_SERVER=jp", flush=True)
 if "wait" in sys.argv:
     line = sys.stdin.readline()
     print(json.dumps({"level": "INFO", "name": "child", "msg": "got " + line.strip()}), flush=True)
@@ -1224,8 +1265,8 @@ def _run(tmp_path, *args, should_stop=lambda: False, **kw):
 
 
 def test_worker_refill_checkpoint_is_not_a_log(tmp_path):
-    result, lines = _run(tmp_path, "0", "refill")
-    assert result.refill_left == 2 and len(lines) == 2
+    result, lines = _run(tmp_path, "0", "refill", "server")
+    assert result.refill_left == 2 and result.server == "jp" and len(lines) == 2
 
 
 def test_run_worker_relays_output(tmp_path):

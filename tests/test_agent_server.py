@@ -282,6 +282,51 @@ assert run("start", OK)[0] and run("daily", OK)[0] and run("records", OK)[0]
 '''
 
 
+def test_server_selection_survives_rerun():
+    check(RERUN + '''
+server.HISTORY = server.RunHistory(clock=lambda: now[0])
+seen.clear()
+attaches["start"] = {"game_language": "auto", "server_target": "intl"}
+attaches["switch_server"] = {"game_language": "auto", "server_target": "jp"}
+assert run("start", WorkerResult(0, False, False, server="intl"))[0]
+assert run("daily", OK)[0]
+assert run("switch_server", OK)[0]
+assert run("daily", OK)[0]
+assert run("idle", RERUN, OK, OK, OK, OK, OK)[0]
+assert [p["attach"].get("active_server") for p in seen] == [
+    None, "intl", None, "jp", "jp", "intl", "intl", None, "jp", "jp"]
+assert not server.HISTORY.server and "active_server" not in attaches["daily"]
+''')
+
+
+def test_failed_server_switch_blocks_tasks():
+    check(RERUN + '''
+attaches.update(switch_server={"server_target":"jp"}, quit={}, switch_account={"account":"A"})
+assert not run("switch_server", FAIL)[0]
+for task in ("daily", "quit", "switch_account", "idle"):
+    assert not run(task)[0]
+assert run("records", OK)[0]
+attaches["switch_server"] = {"server_target":"intl"}
+assert run("switch_server", OK)[0] and run("daily", OK)[0]
+assert seen[-1]["attach"]["active_server"] == "intl"
+assert not run("idle", RERUN, OK, OK, FAIL, FAIL)[0]
+assert seen[-1]["task"] == "switch_server" and not server.HISTORY.tasks
+''')
+
+
+def test_server_switch_does_not_bypass_account_guard():
+    check(RERUN + '''
+attaches.update(switch_server={"server_target":"intl"}, switch_account={"account":"A"})
+assert run("switch_server", OK)[0] and not run("switch_account", FAIL)[0]
+assert not run("daily")[0]
+attaches["switch_server"] = {"server_target":"jp"}
+assert run("switch_server", OK)[0] and run("daily", OK)[0]
+attaches["switch_server"] = {"server_target":"intl"}
+assert run("switch_server", OK)[0] and not run("daily")[0]
+assert run("switch_account", OK)[0] and run("daily", OK)[0]
+''')
+
+
 def test_switch_failure_blocks_current_segment_and_idle():
     check(RERUN + '''
 attaches["switch_account"] = {"account":"A"}

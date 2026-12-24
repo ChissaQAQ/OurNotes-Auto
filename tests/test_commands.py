@@ -26,7 +26,7 @@ def fake_run(monkeypatch, launched, fail=False, stats=None, cfg=None, **attrs):
     """把 ``run`` 命令用到的设备、导航、循环都换成假的，返回调用顺序。``stats`` 是循环的结果，
     ``attrs`` 设到命令参数上；传给 Runner 的参数记在 ``runner.Runner.args``。"""
     calls = []
-    monkeypatch.setattr(commands, "_launch_game", lambda cfg: calls.append("launch") or (0.0 if launched else None))
+    monkeypatch.setattr(commands, "_launch_game", lambda cfg, stop: calls.append("launch") or (0.0 if launched else None))
 
     @contextmanager
     def open_context(cfg, stop, watch_combo=False, record=True):
@@ -71,6 +71,18 @@ def test_run_launches_game_first(monkeypatch):
     assert calls == ["launch", "open", "in_game", "run"] and code == 0
 
 
+def test_stop_during_launch_does_not_open_device(monkeypatch):
+    from ournotes_auto.device import adb
+
+    args = build_parser().parse_args(["start"])
+    args.stop = threading.Event()
+    monkeypatch.setattr(adb, "resolve_package", lambda cfg: None)
+    monkeypatch.setattr(adb, "start_app", lambda cfg: True)
+    monkeypatch.setattr(args.stop, "wait", lambda seconds: args.stop.set())
+    monkeypatch.setattr(commands, "_device", lambda cfg: pytest.fail("已停止，不应再连接设备"))
+    assert commands.cmd_start(Config(), args) == 130
+
+
 def test_launch_grace_starts_before_waiting_for_device(monkeypatch):
     from ournotes_auto.device import adb
 
@@ -78,10 +90,11 @@ def test_launch_grace_starts_before_waiting_for_device(monkeypatch):
     monkeypatch.setattr(adb, "resolve_package", lambda cfg: None)
     monkeypatch.setattr(adb, "start_app", lambda cfg: True)
     monkeypatch.setattr(commands.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(commands.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
-    assert commands._launch_game(Config()) == 10.0 and now[0] == 13.0
+    stop = threading.Event()
+    monkeypatch.setattr(stop, "wait", lambda s: now.__setitem__(0, now[0] + s))
+    assert commands._launch_game(Config(), stop) == 10.0 and now[0] == 13.0
     monkeypatch.setattr(adb, "start_app", lambda cfg: False)
-    assert commands._launch_game(Config()) is None
+    assert commands._launch_game(Config(), stop) is None
 
 
 @pytest.mark.parametrize("debug", [False, True])
@@ -218,7 +231,7 @@ def test_switch_persists_only_after_entering_game(monkeypatch, tmp_path):
     nav.switch_account = lambda *args: None
     args = build_parser().parse_args(["switch-account", "new"])
     args.stop = threading.Event()
-    monkeypatch.setattr(commands, "_launch_game", lambda cfg: None)
+    monkeypatch.setattr(commands, "_launch_game", lambda cfg, stop: None)
     monkeypatch.setattr(commands, "_device", lambda cfg: nullcontext((None, None)))
     monkeypatch.setattr(commands, "_game_navigator", lambda *args: nav)
     assert commands.cmd_switch_account(cfg, args) == 1
@@ -231,7 +244,7 @@ def test_switch_persists_only_after_entering_game(monkeypatch, tmp_path):
 def test_switch_account_intl_packages(monkeypatch, caplog):
     """切换账号只限国际服，Google Play 版的包名也算（#54）；日服不启动游戏直接报错。"""
     launched = []
-    monkeypatch.setattr(commands, "_launch_game", lambda cfg: launched.append(cfg.device.package))
+    monkeypatch.setattr(commands, "_launch_game", lambda cfg, stop: launched.append(cfg.device.package))
 
     class Opened(Exception):
         pass

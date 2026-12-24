@@ -206,6 +206,38 @@ def test_natural_result_dwell_and_stopping():
         nav.leave_result()
 
 
+def test_stop_during_arena_ranking_ocr_no_next_tap():
+    game = FakeGame("arena_ranking")
+    nav = make_nav(game, game, game, arena=True)
+    read = game.read
+
+    def request_stop(*args):
+        items = read(*args)
+        nav.stop.set()
+        return items
+
+    game.read = request_stop
+    with pytest.raises(NavigationError, match="已停止"):
+        nav.read_arena_result()
+    assert not game.taps
+
+
+def test_stop_during_result_cell_no_remaining_ocr_or_taps():
+    game = FakeGame("result")
+    nav = make_nav(game, game, game)
+    reads = []
+
+    def stop_on_read(frame, roi):
+        reads.append(roi)
+        nav.stop.set()
+        return "1"
+
+    game.read_text = stop_on_read
+    with pytest.raises(NavigationError, match="已停止"):
+        nav.read_result()
+    assert len(reads) == 1 and not game.taps
+
+
 def test_read_result_and_leave():
     game = FakeGame("live_clear")
     nav = make_nav(game, game, game)

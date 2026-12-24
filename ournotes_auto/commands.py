@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -369,7 +370,9 @@ def cmd_run(cfg: Config, args) -> int:
     drop_refill_without_cost(cfg)
     log_humanize(cfg)
     stop = args.stop
-    launched_at = _launch_game(cfg)
+    launched_at = _launch_game(cfg, args.stop)
+    if args.stop.is_set():
+        return 130
     with open_context(cfg, stop, watch_combo=args.watch_combo, record=args.record) as ctx:
         try:
             source = make_source(cfg, ctx.catalog, ctx.store)
@@ -411,17 +414,24 @@ def cmd_run(cfg: Config, args) -> int:
     return int(stats.failed)
 
 
-def _launch_game(cfg: Config) -> float | None:
+def _launch_game(cfg: Config, stop: threading.Event) -> float | None:
     """游戏没在运行时启动它（在后台时切回前台），返回启动或切换时的单调时钟时间，已在前台则返回 None。"""
     from .device import adb
 
+    if stop.is_set():
+        return None
     adb.resolve_package(cfg.device)
+    if stop.is_set():
+        return None
+    launched_at = None
     if adb.start_app(cfg.device):
         launched_at = time.monotonic()
-        time.sleep(3)  # 等游戏窗口出来，截图才会取到游戏的画面
-        return launched_at
-    logger.info("游戏已在运行")
-    return None
+        stop.wait(3)  # 等游戏窗口出来，截图才会取到游戏的画面
+    else:
+        logger.info("游戏已在运行")
+    if cfg.device.server and not stop.is_set():
+        adb.confirm_server(cfg.device, stop)
+    return launched_at
 
 
 def _game_navigator(cfg: Config, args, source, touch, launched_at: float | None):
@@ -453,7 +463,9 @@ def cmd_start(cfg: Config, args) -> int:
     """游戏没在运行时启动它，然后等到进入游戏（标题画面、登录奖励、公告都会处理掉）。"""
     from .runner import NavigationError
 
-    launched_at = _launch_game(cfg)
+    launched_at = _launch_game(cfg, args.stop)
+    if args.stop.is_set():
+        return 130
     with _device(cfg) as (source, touch):
         nav = _game_navigator(cfg, args, source, touch, launched_at)
         try:
@@ -492,7 +504,9 @@ def cmd_switch_account(cfg: Config, args) -> int:
     if cfg.device.package not in INTL_PACKAGES:
         logger.error("只有国际服能切换账号（B 站账号的登录记录），当前游戏是 %s", cfg.device.package)
         return 2
-    launched_at = _launch_game(cfg)
+    launched_at = _launch_game(cfg, args.stop)
+    if args.stop.is_set():
+        return 130
     with _device(cfg) as (source, touch):
         nav = _game_navigator(cfg, args, source, touch, launched_at)
         try:
@@ -542,7 +556,9 @@ def cmd_daily(cfg: Config, args) -> int:
     from .runner import NavigationError
 
     jobs = args.jobs or [j for j in DAILY_JOBS if j not in OPT_IN_JOBS]
-    launched_at = _launch_game(cfg)
+    launched_at = _launch_game(cfg, args.stop)
+    if args.stop.is_set():
+        return 130
     with _device(cfg) as (source, touch):
         nav = _game_navigator(cfg, args, source, touch, launched_at)
         try:
@@ -583,7 +599,9 @@ def cmd_ads(cfg: Config, args) -> int:
     from .runner import NavigationError
 
     jobs = args.jobs or list(AD_JOBS)
-    launched_at = _launch_game(cfg)
+    launched_at = _launch_game(cfg, args.stop)
+    if args.stop.is_set():
+        return 130
     with _device(cfg) as (source, touch):
         nav = _game_navigator(cfg, args, source, touch, launched_at)
         try:
