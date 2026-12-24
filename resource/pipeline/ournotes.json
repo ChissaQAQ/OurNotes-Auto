@@ -16,7 +16,8 @@
             "daily_claim_time": "22:30",
             "rerun_daily": false,
             "touch": "minitouch",
-            "game_language": "default",
+            "game_language": "auto",
+            "server_target": "intl",
             "watch_combo": false,
             "restart_low_fps": true,
             "finish_song_on_stop": false,
@@ -74,6 +75,17 @@
                 "custom_action": "OurNotesRun",
                 "custom_action_param": {
                     "task": "start"
+                }
+            }
+        }
+    },
+    "OurNotes_SwitchServer": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "OurNotesRun",
+                "custom_action_param": {
+                    "task": "switch_server"
                 }
             }
         }

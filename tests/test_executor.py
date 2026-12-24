@@ -33,6 +33,43 @@ class FakeBackend:
         self.released = True
 
 
+def test_stop_before_first_note(monkeypatch):
+    from ournotes_auto.player import executor
+    from ournotes_auto.songgate import SongGate
+
+    stop = threading.Event()
+    gate = SongGate(stop)
+    backend = FakeBackend()
+
+    def during_intro(*args):
+        assert not gate.request() and stop.is_set()
+
+    monkeypatch.setattr(executor, "sleep_until", during_intro)
+    stats = Executor(backend).run([TouchEvent(0, Action.DOWN, 0, 1, 1)], now(), stop=stop, gate=gate)
+    assert stats.aborted and not backend.log and not gate.in_song
+
+
+def test_stop_during_first_touch_waits_for_last_up():
+    from ournotes_auto.songgate import SongGate
+
+    stop = threading.Event()
+    gate = SongGate(stop)
+
+    class Backend(FakeBackend):
+        def down(self, *args):
+            assert gate.request() and not stop.is_set()
+            super().down(*args)
+
+        def up(self, *args):
+            assert not stop.is_set()
+            super().up(*args)
+
+    backend = Backend()
+    events = [TouchEvent(0, Action.DOWN, 0, 1, 1), TouchEvent(20, Action.UP, 0, 1, 1)]
+    stats = Executor(backend).run(events, now(), stop=stop, gate=gate)
+    assert stats.sent == 2 and not stats.aborted and stop.is_set() and not gate.in_song
+
+
 def test_executor_timing():
     events = []
     for i in range(40):

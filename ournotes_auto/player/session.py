@@ -18,6 +18,7 @@ from ..device.base import FrameSource, TouchBackend
 from ..geometry import Geometry
 from ..humanize import Humanizer
 from ..planner import Plan, Planner
+from ..songgate import SongGate
 from .clock import now, raised_thread_priority
 from .executor import ExecStats, Executor
 from .guard import TEMPLATE_PATH, LifeDepleted, PlayGuard, PlayInterrupted, load_template
@@ -104,6 +105,7 @@ class PlaySession:
         self.humanizer = humanizer if humanizer is not None else Humanizer(config.play.humanize)
         self.planner = Planner(self.geometry, config.play.touch, humanizer=self.humanizer)
         self.executor = Executor(touch)
+        self.gate: SongGate | None = None
         guard = config.play.guard_lost_s > 0 and not config.loop.multiplayer  # 激奏舞台的演奏画面没有暂停按钮
         # 暂停按钮：演奏中确认还在演奏画面（PlayGuard），同步首音符时分辨开场演出（见 player/sync.py）
         self.pause_template = None if config.loop.multiplayer else load_template()
@@ -208,7 +210,9 @@ class PlaySession:
             )
         try:
             stats = self.executor.run(
-                plan.events, sync.t0, offset, guard.start(stop) if guard else stop, guard.hold if guard else None
+                plan.events, sync.t0, offset,
+                guard.start(stop) if guard else stop, guard.hold if guard else None,
+                gate=self.gate,
             )
         finally:
             if guard is not None:

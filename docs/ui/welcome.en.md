@@ -1,3 +1,11 @@
+# What's New in v0.3.1
+
+- New configurations detect the International or Japanese client automatically. Saved choices are preserved. For Korean, select 한국어 manually.
+- Add Switch Server before each group of tasks to run both servers in one queue.
+- Finish Song on Stop waits only during play. Stopping during setup, matchmaking or results is immediate. Unsaved results may be lost.
+
+See https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.3.1
+
 # What's New in v0.3.0
 
 **This upgrade requires a full download and restart. Hot updates are unavailable for this release.** Only MXU builds will be available going forward. MFAA users should export a backup from Stats & Achievements before migrating and set up their device and tasks again.
@@ -202,7 +210,7 @@ If you paid for it, it was resold to you: you can ask for a refund and report th
 ## Requirements
 
 - MuMu Emulator 12, resolution 1280×720, frame rate at least 60
-- International server, with the game language set to 简体中文, 繁體中文, English or 한국어 (for 한국어, set "Game Language" in the task settings to 한국어; navigation relies on recognizing on-screen text, so buttons on other servers can't be recognized); or the Japanese server (set "Game Language" to "日本語 (Japanese server)"; the client must be installed from Google Play, and Switch Account is International server only)
+- International server, with the game language set to 简体中文, 繁體中文, English or 한국어 (for 한국어, set "Game Language" in the task settings to 한국어; navigation relies on recognizing on-screen text, so buttons on other servers can't be recognized); or the Japanese server (auto-detection is supported, and the client must be installed from Google Play, and Switch Account is International server only)
 - Keep the in-game "Notes Speed" at 5.00. It's checked before each round; a mismatch only produces a warning in the log, and press timing will be shifted overall. With "Random GREAT" on, the shift turns GREATs into GOODs, so be sure to keep 5.00 (other speeds need recalibrating from the command line first)
 - Turn off the in-game MV / background, or switch to a dark, static background. A constantly moving background makes sync at the start fail or be inaccurate
 - Effect and performance levels aren't enforced, but so far it has only been tested with them turned down. On a weaker PC, turning them down is recommended for a steadier emulator frame rate

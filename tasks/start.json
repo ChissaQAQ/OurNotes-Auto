@@ -11,6 +11,18 @@
             "default_check": true
         },
         {
+            "name": "切换服务器",
+            "label": "$task.SwitchServer",
+            "entry": "OurNotes_SwitchServer",
+            "group": [
+                "play"
+            ],
+            "description": "$task.SwitchServer.desc",
+            "option": [
+                "ServerTarget"
+            ]
+        },
+        {
             "name": "切换账号",
             "label": "$task.SwitchAccount",
             "entry": "OurNotes_SwitchAccount",
@@ -24,6 +36,23 @@
         }
     ],
     "option": {
+        "ServerTarget": {
+            "type": "select",
+            "label": "$opt.ServerTarget",
+            "cases": [
+                {
+                    "name": "intl",
+                    "label": "$opt.ServerTarget.intl",
+                    "pipeline_override": { "OurNotesParam": { "attach": { "server_target": "intl" } } }
+                },
+                {
+                    "name": "jp",
+                    "label": "$opt.ServerTarget.jp",
+                    "pipeline_override": { "OurNotesParam": { "attach": { "server_target": "jp" } } }
+                }
+            ],
+            "default_case": "intl"
+        },
         "Account": {
             "type": "input",
             "label": "$opt.Account",

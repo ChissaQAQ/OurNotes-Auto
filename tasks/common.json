@@ -332,6 +332,11 @@
             "description": "$opt.GameLanguage.desc",
             "cases": [
                 {
+                    "name": "auto",
+                    "label": "$opt.GameLanguage.auto",
+                    "pipeline_override": { "OurNotesParam": { "attach": { "game_language": "auto" } } }
+                },
+                {
                     "name": "default",
                     "label": "简体中文 / 繁體中文 / English",
                     "pipeline_override": { "OurNotesParam": { "attach": { "game_language": "default" } } }
@@ -347,7 +352,7 @@
                     "pipeline_override": { "OurNotesParam": { "attach": { "game_language": "ja" } } }
                 }
             ],
-            "default_case": "default"
+            "default_case": "auto"
         },
         "DebugLog": {
             "type": "switch",

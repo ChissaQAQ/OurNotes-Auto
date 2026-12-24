@@ -237,3 +237,36 @@ def test_rough_sync_plays_only_when_allowed(monkeypatch, rough, rough_ok, plays)
         with pytest.raises(SyncFailed):
             session.play(chart, stop=threading.Event(), rough_ok=rough_ok)
         assert touch.downs == []
+
+
+def test_song_gate_only_covers_real_touch_batches(monkeypatch):
+    from ournotes_auto.player.sync import NoteTracker, SyncResult
+    from ournotes_auto.songgate import SongGate
+
+    stop = threading.Event()
+    gate = SongGate(stop)
+    notes = [PointNote(i, 1000 + i * 120, NoteKind.TAP, Span(4, 8)) for i in range(3)]
+    chart = Chart(1, "expert", notes=notes)
+    cfg = Config()
+    cfg.play.guard_lost_s = 0
+    t0 = now() - 0.9
+
+    def sync(*args):
+        assert not gate.in_song
+        return SyncResult(t0 + 1.0, t0, [], -40.0, 0.835, 1.0, 1.0, 100.0, True)
+
+    class Touch(LogTouch):
+        def down(self, finger, x, y):
+            assert gate.in_song
+            if not self.downs:
+                assert gate.request()
+            assert not stop.is_set()
+            super().down(finger, x, y)
+
+    monkeypatch.setattr(NoteTracker, "wait", sync)
+    touch = Touch()
+    session = PlaySession(cfg, SimGame(chart, t0), touch)
+    session.gate = gate
+    session.play(chart, stop=stop)
+    assert len(touch.downs) == len(notes)
+    assert not gate.in_song and stop.is_set()

@@ -470,6 +470,17 @@ def _main(argv: list[str], label: str | None = None) -> int:
 
             if not ensure_started(cfg.device, args.stop.is_set):
                 return 130
+        if cfg.device.server and args.command in ("start", "run", "switch-account", "daily", "ads", "quit"):
+            from .device import adb
+
+            if args.stop.is_set():
+                return 130
+            auto = cfg.device.server == "auto"
+            adb.select_server(cfg.device)
+            if auto and label:
+                print(f"OURNOTES_SERVER={cfg.device.server}", flush=True)
+            if args.stop.is_set():
+                return 130
         code = int(args.func(cfg, args) or 0)
     except SetupError as e:
         logger.error("%s", e)

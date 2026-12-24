@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 import threading
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 
 from ..device.base import TouchBackend
 from ..planner import Action, TouchEvent
+from ..songgate import SongGate
 from .clock import high_resolution_timer, now, raised_thread_priority, sleep_until
 
 logger = logging.getLogger(__name__)
@@ -72,6 +74,7 @@ class Executor:
         offset_ms: float = 0.0,
         stop: threading.Event | None = None,
         hold: threading.Event | None = None,
+        gate: SongGate | None = None,
     ) -> ExecStats:
         stats = ExecStats()
         base = t0 + offset_ms / 1000
@@ -79,7 +82,7 @@ class Executor:
         i = 0
         down: set[int] = set()  # 按着的触点
         dropped: set[int] = set()  # 按下没发（或暂停时抬起了）的触点：它之后的移动、抬起也不发
-        with high_resolution_timer(), raised_thread_priority():
+        with high_resolution_timer(), raised_thread_priority(), ExitStack() as playing:
             try:
                 while i < n:
                     if stop is not None and stop.is_set():
@@ -113,6 +116,10 @@ class Executor:
                         stats.held += j - i
                         i = j
                         continue
+                    # 等首音符时仍能立即停。只在准备发送第一批触控时进入保护，不给每批事件加锁。
+                    if gate is not None:
+                        playing.enter_context(gate.song(hold))
+                        gate = None
                     for e in self._send_order(events[i:j]):
                         if e.action is Action.DOWN:
                             dropped.discard(e.finger)

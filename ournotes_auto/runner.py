@@ -10,7 +10,6 @@ import statistics
 import threading
 import time
 from collections import deque
-from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, NamedTuple, Protocol
@@ -369,7 +368,7 @@ class Runner:
         self.update = update or threading.Event()  # 新版本已下载（Agent 经标准输入通知）
         self.source = source or make_source(config, catalog, store)
         self.tracker = tracker  # 统计页（出错只记警告）
-        self.gate = gate  # 「停止时打完当前这首」：打歌时收到停止请求，打完这首再置位 stop
+        self.session.gate = gate  # 由执行器在实际发送触控期间保护当前歌曲
         self.stats = RunStats()
         self._maintenance_pushed = False  # 这次维护推送过了（重新登录出错回到这里时不再推送）
         self.clock = time.monotonic  # 定时领取录音室练习用（测试里换成假时钟）
@@ -450,19 +449,14 @@ class Runner:
             # 谱面站一时连不上：算这局失败，下一局再试（连续失败够多才停）
             raise NavigationError(str(e)) from e
         self.session.learned_offset_ms = self.store.learned_offset_ms + self._chart_offset(chart)
-        with self._song():
-            self.nav.start_live(lb_short)
-            outcome = self._play(chart)
-            counts = self.nav.read_result(chart.judged_count or None)
-            # 先记下这一局再离开结算页：离开时出错（如遇到没见过的结算页）也不丢记录
-            result = None if outcome is None else self._record(outcome, counts)
-            self.source.done(song, diff, result)
-            self._finish(result)
+        self.nav.start_live(lb_short)
+        outcome = self._play(chart)
+        counts = self.nav.read_result(chart.judged_count or None)
+        # 先记下这一局再离开结算页：离开时出错（如遇到没见过的结算页）也不丢记录
+        result = None if outcome is None else self._record(outcome, counts)
+        self.source.done(song, diff, result)
+        self._finish(result)
         return result
-
-    def _song(self) -> AbstractContextManager[None]:
-        """包住一首歌（从点 LIVE START 到离开结算页）：开着「停止时打完当前这首」时，这期间收到的停止请求等它结束再停止。"""
-        return nullcontext() if self.gate is None else self.gate.song()
 
     def _play_arena(self) -> PlayResult | None:
         """激奏舞台一局：开始匹配，在难度选择页认歌、取谱面，准备完毕后演奏，结算后记下乐队、名次、段位分和判定数
@@ -489,44 +483,43 @@ class Runner:
             raise
         self._no_match_since = None
         diff = self.source.difficulty  # 设定的难度（默认 EXPERT，#134）
-        with self._song():  # 匹配到对局后退不出去：开着「停止时打完当前这首」时打完这局再停
-            song = chart = None
-            try:
-                song, basis = identify_song(self.catalog, label, diff)
-                logger.info("曲目：%s（%d，%s，%s）", song.display_title(), song.music_id, diff, basis)
-                chart = self.client.chart(song.music_id, diff, song.display_title())
-            except ChartNotFound:
-                logger.error("谱面站没有 %d_%s，本局不演奏", song.music_id, diff)
-            except (NavigationError, ConnectionError) as e:
-                logger.error("%s，本局不演奏", e)
-            level = song.level(diff) if song else label.level
-            title = song.display_title() if song else label.title
-            self._status("play", f"{title} · {diff.upper()}{f' {level}' if level else ''}")
-            if chart is not None:
-                self.session.learned_offset_ms = self.store.learned_offset_ms + self._chart_offset(chart)
-            self.nav.arena_ready()
-            outcome = None if chart is None else self._play(chart)
-            arena = self.nav.read_arena_result((chart.judged_count or None) if chart else None)
-            rc = arena.counts
-            result = None if outcome is None or rc is None else self._record(outcome, rc)
-            if self.cfg.loop.arena:
-                self.store.append_arena(
-                    ArenaResult(
-                        band=band,
-                        placement=arena.placement,
-                        ap_gain=arena.ap_gain,
-                        ap_total=arena.ap_total,
-                        lb_cost=arena.lb_cost,
-                        title=label.title,
-                        music_id=None if song is None else song.music_id,
-                        played=outcome is not None,
-                        score=None if rc is None else rc.score,
-                        **({} if rc is None else {j: rc.counts.get(j) for j in JUDGEMENTS}),
-                        **({} if result is None else {"timestamp": result.timestamp}),  # 统计按时间认出这局的演奏记录
-                    )
+        song = chart = None
+        try:
+            song, basis = identify_song(self.catalog, label, diff)
+            logger.info("曲目：%s（%d，%s，%s）", song.display_title(), song.music_id, diff, basis)
+            chart = self.client.chart(song.music_id, diff, song.display_title())
+        except ChartNotFound:
+            logger.error("谱面站没有 %d_%s，本局不演奏", song.music_id, diff)
+        except (NavigationError, ConnectionError) as e:
+            logger.error("%s，本局不演奏", e)
+        level = song.level(diff) if song else label.level
+        title = song.display_title() if song else label.title
+        self._status("play", f"{title} · {diff.upper()}{f' {level}' if level else ''}")
+        if chart is not None:
+            self.session.learned_offset_ms = self.store.learned_offset_ms + self._chart_offset(chart)
+        self.nav.arena_ready()
+        outcome = None if chart is None else self._play(chart)
+        arena = self.nav.read_arena_result((chart.judged_count or None) if chart else None)
+        rc = arena.counts
+        result = None if outcome is None or rc is None else self._record(outcome, rc)
+        if self.cfg.loop.arena:
+            self.store.append_arena(
+                ArenaResult(
+                    band=band,
+                    placement=arena.placement,
+                    ap_gain=arena.ap_gain,
+                    ap_total=arena.ap_total,
+                    lb_cost=arena.lb_cost,
+                    title=label.title,
+                    music_id=None if song is None else song.music_id,
+                    played=outcome is not None,
+                    score=None if rc is None else rc.score,
+                    **({} if rc is None else {j: rc.counts.get(j) for j in JUDGEMENTS}),
+                    **({} if result is None else {"timestamp": result.timestamp}),  # 统计按时间认出这局的演奏记录
                 )
-            self.source.done(song, diff, result)
-            self._finish(result)
+            )
+        self.source.done(song, diff, result)
+        self._finish(result)
         return result
 
     def _finish(self, result: PlayResult | None) -> None:
@@ -539,7 +532,8 @@ class Runner:
             self._track()
             self._maintenance_over()  # 维护后重新登录出了别的问题、下一局的导航自己进了游戏
         self._log_memory()
-        self.nav.leave_result()
+        if not self.stop.is_set():
+            self.nav.leave_result()
 
     def _log_memory(self) -> None:
         """每局记一行内存，看是本程序越用越多还是电脑的内存被占满了（#94）；电脑内存快用完时提醒一次。"""
@@ -585,29 +579,35 @@ class Runner:
         激奏舞台没有暂停，不重试；同步不可信只是因为残差偏大时照常演奏（见 ``SyncResult.rough``，#130）。
 
         重试过还是连首音符都看不到（:class:`NoFirstNote`）：演奏画面不对劲，再试也一样，重启游戏
-        （:meth:`_restart_abnormal`）。这首歌打不成了（放弃、要重启游戏）时不用再等它：开着「停止时打完当前这首」、
-        收到过停止请求就立即停止（:meth:`_give_up`）。
+        （:meth:`_restart_abnormal`）。停止请求生效后不重试、不等待结算。
         """
         retries = 0
         while True:
+            if self.stop.is_set():
+                raise NavigationError("已停止")
             interrupted = False
             try:
-                return self.session.play(chart, self.stop, retry=retries > 0, rough_ok=self.cfg.loop.multiplayer)
+                outcome = self.session.play(chart, self.stop, retry=retries > 0, rough_ok=self.cfg.loop.multiplayer)
+                if self.stop.is_set():
+                    raise NavigationError("已停止")
+                return outcome
             except (SyncFailed, SyncTimeout, LifeDepleted, PlayInterrupted) as e:
+                if self.stop.is_set():
+                    raise NavigationError("已停止") from e
                 interrupted = isinstance(e, PlayInterrupted)
-                if isinstance(e, NoFirstNote) and retries > 0 and not self.cfg.loop.multiplayer and not self.stop.is_set():
+                if isinstance(e, NoFirstNote) and retries > 0 and not self.cfg.loop.multiplayer:
                     why = f"{e}{self._shot('no_first_note')}"  # 留一张这时的画面，事后好看是哪里不对劲
-                    self._give_up(why)
+                    if self.stop.is_set():
+                        raise NavigationError("已停止") from e
                     self._restart_abnormal(why)  # 重启了就抛出 NavigationError
                     logger.error("本局放弃：%s", why)  # 没法重启游戏：不再试了，等歌曲放完
                     return None
-                if retries >= self.cfg.loop.sync_retries or self.cfg.loop.multiplayer or self.stop.is_set():
+                if retries >= self.cfg.loop.sync_retries or self.cfg.loop.multiplayer:
                     if interrupted:
                         # 暂停菜单、闪退后的桌面等交给下一局开头的导航处理
                         raise NavigationError(str(e)) from e
                     # 自由演出 LIFE 归零也不会中断，等歌曲结束后照常离开结算页
                     logger.error("本局放弃：%s", e)
-                    self._give_up(e)
                     return None
                 retries += 1
                 logger.warning("%s，从头重试（第 %d 次）", e, retries)
@@ -618,10 +618,9 @@ class Runner:
             except ServerMaintenance:
                 raise
             except NavigationError as e:
-                if interrupted:
+                if interrupted or self.stop.is_set():
                     raise  # 不在演奏画面也不在暂停菜单（闪退等），交给下一局开头的导航处理
                 logger.error("重试失败，本局放弃：%s", e)
-                self._give_up(e)
                 return None
 
     def _shot(self, name: str) -> str:
@@ -629,14 +628,6 @@ class Runner:
         shot = getattr(self.nav, "debug_shot", None)
         path = shot(name) if shot is not None else None
         return f"（截图 {path}）" if path else ""
-
-    def _give_up(self, why: object) -> None:
-        """这首歌打不成了，不会再有成绩：「停止时打完当前这首」不用再等它放完——收到过停止请求就立即停止
-        （抛出 NavigationError），之后才来的停止请求也立即生效。激奏舞台的对局退不出去，照旧等这局结束。"""
-        if self.gate is None or self.cfg.loop.multiplayer or not self.gate.give_up():
-            return
-        logger.warning("这首歌打不成了（%s），不等它放完，立即停止", why)
-        raise NavigationError("已停止")
 
     def _restart_abnormal(self, why: object) -> None:
         """演奏画面不对劲（暂停重试过，还是连首音符都看不到）：重启游戏，这一局算失败（抛出 NavigationError），
