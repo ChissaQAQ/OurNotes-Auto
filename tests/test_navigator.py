@@ -3146,6 +3146,28 @@ def test_unknown_still_screen_unsafe_to_tap(monkeypatch, extra, front):
     assert game.taps == [] and navigator.FROZEN_S <= now[0] - start < navigator.FROZEN_S + 5
 
 
+@pytest.mark.parametrize("window", [None, "{pkg}/com.google.android.gms.ads.AdActivity", "com.android.vending/.Main"])
+def test_unknown_recovery_needs_game_window(monkeypatch, window):
+    """只靠包名无法排除同包广告。没有焦点、广告和商店都不试点或返回。"""
+    game = UnknownPopup()
+    nav, _ = recover_nav(monkeypatch, game)
+    nav.front_window = lambda: window and window.format(pkg=nav.cfg.device.package)
+    nav.press_back = lambda: pytest.fail("不应返回")
+    with pytest.raises(ScreenFrozen, match="没有变化"):
+        nav.ensure_in_game()
+    assert game.taps == []
+
+
+def test_unknown_recovery_resumes_with_game_focus(monkeypatch):
+    game = UnknownPopup(target=navigator.TAP_RECOVER)
+    nav, _ = recover_nav(monkeypatch, game)
+    windows = iter([None, f"{nav.cfg.device.package}/com.google.android.gms.ads.AdActivity"])
+    nav.front_window = lambda: next(windows, f"{nav.cfg.device.package}/.MainActivity")
+    assert nav.ensure_in_game() == navigator.Screen.HOME
+    assert list(windows) == []
+    assert game.taps == [("intro_card", navigator.TAP_RECOVER)]
+
+
 def test_unknown_still_screen_recover_taps_are_limited(monkeypatch):
     """点了没用：每停住 RECOVER_S 再点一次，最多 RECOVER_TAPS 次，到 FROZEN_S 照常重启游戏（这里不能重启，报错停下）。"""
     game = UnknownPopup(target=(0, 0))

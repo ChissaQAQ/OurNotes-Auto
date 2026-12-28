@@ -196,6 +196,19 @@ def test_home_talk():
     assert not home_talk([it for it in talk if it.y > 520])  # 没有名牌
 
 
+def test_home_talk_with_background_symbol():
+    """实机上角色服饰被读成一个大写 D，仍要认出名牌和台词。"""
+    talk = [OcrItem(340, 491, 56, 30, "心玖"), OcrItem(372, 542, 178, 23, "哦，确实挺划算的嘛")]
+    symbol = OcrItem(622, 365, 79, 81, "D")
+    assert classify([*talk, symbol]) is Screen.HOME_TALK
+    assert not home_talk([talk[1], symbol])
+    assert not home_talk([talk[0], symbol])
+    assert not home_talk([*talk, symbol, OcrItem(510, 220, 60, 60, "A")])
+    assert not home_talk([*talk, OcrItem(622, 365, 79, 81, "购买")])
+    assert not home_talk([*talk, OcrItem(622, 365, 24, 24, "1")])
+    assert not home_talk([*talk, OcrItem(620, 30, 80, 80, "D")])
+
+
 @pytest.mark.parametrize("extra", ["取消", "确定", "购买", "消耗星钻"])
 def test_ok_popup_with_risky_text_is_not_tapped(extra):
     """有取消、确定、购买、星钻之类字样的弹窗不算只有 OK 的提示（不会去点）。"""

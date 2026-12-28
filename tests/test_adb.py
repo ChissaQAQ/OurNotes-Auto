@@ -4,12 +4,12 @@ from unittest.mock import Mock
 
 import pytest
 
-from ournotes_auto.config import INTL_PACKAGE, INTL_PLAY_PACKAGE, JP_PACKAGE, DeviceConfig
+from ournotes_auto.config import INTL_PACKAGE, INTL_PLAY_PACKAGE, JP_PACKAGE, Config, DeviceConfig
 from ournotes_auto.context import SetupError
 from ournotes_auto.device import adb
 
 
-def fake_adb(monkeypatch, installed=(), running=(), error=None, focus=None, pm_timeout=False):
+def fake_adb(monkeypatch, installed=(), running=(), error=None, focus=None, pm_timeout=False, activities=""):
     """假的 adb：``pm list packages <过滤>`` 列出 ``installed`` 里含过滤串的（``pm_timeout`` 时超时），``pidof`` 只对 ``running`` 里的有输出；
     ``dumpsys window`` 里获得焦点的窗口属于 ``focus``（None 时没有这一行）；
     ``error`` 不为空时连接就抛出它。返回执行过的 shell 命令。"""
@@ -30,6 +30,8 @@ def fake_adb(monkeypatch, installed=(), running=(), error=None, focus=None, pm_t
                 out = "4321\n" if cmd[1] in running else ""
             elif cmd == ("dumpsys", "window"):
                 out = f"  mCurrentFocus=Window{{f1250d0 u0 {focus}/{focus}.MainActivity}}\n" if focus else ""
+            elif cmd == ("dumpsys", "activity", "activities"):
+                out = activities
             elif cmd == ("input", "keyevent", "4"):
                 out = ""
             elif cmd[:2] == ("am", "force-stop"):
@@ -67,7 +69,16 @@ def test_auto_server(monkeypatch, tmp_path, installed, running, focus, expected)
     adb.resolve_package(cfg)
 
 
-def test_server_memory_and_ambiguity(monkeypatch, tmp_path):
+@pytest.fixture
+def launch_clock(monkeypatch):
+    now = [0.0]
+    stop = threading.Event()
+    monkeypatch.setattr(adb.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(stop, "wait", lambda seconds: now.__setitem__(0, now[0] + seconds))
+    return now, stop
+
+
+def test_server_memory_and_ambiguity(monkeypatch, tmp_path, launch_clock):
     monkeypatch.chdir(tmp_path)
     both = [JP_PACKAGE, INTL_PACKAGE]
     fake_adb(monkeypatch, both, focus="launcher")
@@ -75,7 +86,7 @@ def test_server_memory_and_ambiguity(monkeypatch, tmp_path):
         adb.select_server(DeviceConfig(server="auto"))
     cfg = DeviceConfig(server="jp")
     adb.select_server(cfg)
-    stop = Mock(is_set=lambda: False, wait=lambda _: False)
+    _, stop = launch_clock
     with pytest.raises(SetupError, match="前台"):
         adb.confirm_server(cfg, stop)
     assert not (tmp_path / "data").exists()
@@ -94,6 +105,89 @@ def test_server_memory_and_ambiguity(monkeypatch, tmp_path):
     cfg = DeviceConfig(server="intl", package=JP_PACKAGE)
     adb.select_server(cfg)
     assert cfg.package == INTL_PLAY_PACKAGE
+
+
+def test_slow_intl_cold_start(monkeypatch, tmp_path, launch_clock):
+    """#172：官网版启动后白屏超过五秒。只启动一次，焦点确认后才记住该服。"""
+    from ournotes_auto.commands import _launch_game
+
+    monkeypatch.chdir(tmp_path)
+    now, stop = launch_clock
+    cfg = Config(device=DeviceConfig(server="intl"))
+    calls = fake_adb(monkeypatch, installed=[INTL_PACKAGE])
+
+    def focus(run, serial):
+        assert not (tmp_path / "data").exists()
+        if now[0] == 4:
+            raise subprocess.TimeoutExpired(["adb"], 2)
+        return None if now[0] < 14 else INTL_PACKAGE + "/.Main"
+
+    monkeypatch.setattr(adb, "_focus", focus)
+    assert _launch_game(cfg, stop) == 0.0
+    assert now[0] == 14
+    assert sum(c[0] == "monkey" for c in calls) == 1
+    assert adb.release.read_json(adb._last_server("127.0.0.1:16416")) == INTL_PACKAGE
+
+
+@pytest.mark.parametrize("field", ["mResumedActivity: ", "topResumedActivity=", "ResumedActivity: "])
+def test_confirm_server_without_window_focus(monkeypatch, tmp_path, launch_clock, field):
+    monkeypatch.chdir(tmp_path)
+    now, stop = launch_clock
+    activities = f"  {field}ActivityRecord{{abcd u0 {INTL_PACKAGE}/com.bangdream.sirius.MainActivity t45}}"
+    both = [INTL_PACKAGE, JP_PACKAGE]
+    calls = fake_adb(monkeypatch, installed=both, running=both, activities=activities)
+    cfg = DeviceConfig(server="auto")
+    adb.select_server(cfg)
+    assert cfg.package == INTL_PACKAGE and cfg.server == "intl"
+    assert not adb.start_app(cfg)
+    adb.confirm_server(cfg, stop)
+    assert now[0] == 0 and not any(c[0] == "monkey" for c in calls)
+    assert adb.release.read_json(adb._last_server("127.0.0.1:16416")) == INTL_PACKAGE
+
+
+def test_background_process_does_not_prevent_launch(monkeypatch):
+    calls = fake_adb(monkeypatch, installed=[INTL_PACKAGE], running=[INTL_PACKAGE])
+    assert adb.start_app(DeviceConfig(server="intl"))
+    assert [cmd[2] for cmd in calls if cmd[0] == "monkey"] == [INTL_PACKAGE]
+
+
+def test_confirm_retries_slow_connection(monkeypatch, tmp_path, launch_clock):
+    monkeypatch.chdir(tmp_path)
+    now, stop = launch_clock
+    fake_adb(monkeypatch, focus=INTL_PACKAGE)
+    runner = Mock(side_effect=[subprocess.TimeoutExpired("adb connect", 2), adb._runner(DeviceConfig(), 2)])
+    monkeypatch.setattr(adb, "_runner", runner)
+    adb.confirm_server(DeviceConfig(server="intl"), stop)
+    assert runner.call_count == 2 and now[0] == 1
+
+
+@pytest.mark.parametrize("focus,activities", [
+    (JP_PACKAGE, f"mResumedActivity: ActivityRecord{{abc u0 {INTL_PACKAGE}/.Main t1}}"),
+    (None, f"Hist #0: ActivityRecord{{abc u0 {INTL_PACKAGE}/.Main t1}}"),
+    (None, f"mResumedActivity: ActivityRecord{{abc u0 {INTL_PACKAGE}/.Main t1}}\n"
+           f"topResumedActivity=ActivityRecord{{def u0 {JP_PACKAGE}/.Main t2}}"),
+    (None, ""),
+])
+def test_confirm_rejects_unproven_foreground(monkeypatch, tmp_path, launch_clock, focus, activities):
+    monkeypatch.chdir(tmp_path)
+    now, stop = launch_clock
+    calls = fake_adb(monkeypatch, running=[INTL_PACKAGE], focus=focus, activities=activities)
+    with pytest.raises(SetupError, match="前台"):
+        adb.confirm_server(DeviceConfig(server="intl"), stop)
+    assert now[0] == adb.SERVER_WAIT_S and not (tmp_path / "data").exists()
+    if focus:
+        assert ("dumpsys", "activity", "activities") not in calls
+
+
+def test_stop_during_server_confirmation(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    calls = fake_adb(monkeypatch, focus="launcher")
+    stop = Mock()
+    stop.is_set.return_value = False
+    stop.wait.return_value = True
+    adb.confirm_server(DeviceConfig(server="intl"), stop)
+    stop.wait.assert_called_once()
+    assert calls == [("dumpsys", "window")] and not (tmp_path / "data").exists()
 
 
 def test_auto_server_never_guesses(monkeypatch, tmp_path):
@@ -318,7 +412,7 @@ def test_front_window_and_back(monkeypatch):
     fake_adb(monkeypatch, focus="com.android.vending")
     assert adb.front_window(cfg).startswith("com.android.vending/") and not adb.app_in_front(cfg)
     fake_adb(monkeypatch)
-    assert adb.front_window(cfg) is None and adb.app_in_front(cfg)
+    assert adb.front_window(cfg) is None and not adb.app_in_front(cfg)
 
 
 def fake_stop(monkeypatch, running, dies=True):

@@ -621,6 +621,8 @@ class AdsMixin:
                 got_frames = 0
                 if ad is None:
                     ad = _AdWatch(game, now)
+                    # 播放期间不走 look()，不能把看广告的时间累计到游戏未知页超时里。
+                    self._reset_screen_watch()
                     logger.info("%s：广告开始播放（等它放完，不点广告里的东西）", what)
                 if now - ad.since > AD_TIMEOUT_S:
                     break
