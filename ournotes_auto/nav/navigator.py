@@ -656,7 +656,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             self._check_stuck(screen, protected or known_page)
         if self._restarts != restarts:
             # 不把重启之前的按钮交给调用方。
-            self._recovery = self._still = self._stuck_since = self._unknown_since = None
+            self._reset_screen_watch()
             self.last_screen, self._items = Screen.UNKNOWN, []
             return self.last_screen, self._items
         return screen, items
@@ -716,7 +716,12 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         assert self.restart_app is not None
         self.launch_started_at = time.monotonic()
         self.restart_app()
+        self._reset_screen_watch()
+
+    def _reset_screen_watch(self) -> None:
+        """游戏画面被中断，下一帧重新观察。保留重启次数限制。"""
         self._recovery = self._still = self._stuck_since = self._unknown_since = None
+        self._still_taps = 0
 
     def _check_frozen(self, screen: Screen, still_ok: bool) -> None:
         """画面 FROZEN_S 内一点没变，而且认不出（或以为还在播动画）、或者认出了但点了 FROZEN_TAPS 次都没反应：重启游戏；
@@ -1051,7 +1056,9 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
 
     def _recover(self, items: list[OcrItem], *, close_only: bool = False) -> bool:
         """只在调用方没认出页面时尝试恢复。日常子页面、结算读数前只允许关闭。"""
-        if self._still is None or self.app_in_front is None or self.last_screen not in RECOVER_SCREENS:
+        if self._still is None or self.last_screen not in RECOVER_SCREENS:
+            return False
+        if self.front_window is None and self.app_in_front is None:
             return False
         now = time.monotonic()
         panel = self._still[1][18:75, 40:120]
@@ -1110,7 +1117,11 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             return False
 
         try:
-            if not self.app_in_front():
+            # 能读窗口时必须确认是游戏界面。广告可能与游戏同包，焦点未知也不能试点。
+            if self.front_window is not None:
+                if not self._is_game(self._front()):
+                    return False
+            elif not self.app_in_front():
                 return False
         except (OSError, subprocess.SubprocessError) as e:
             logger.debug("检查游戏是否在前台失败：%s", e)

@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from ournotes_auto.config import Config
-from ournotes_auto.nav import ads, daily, song_select
+from ournotes_auto.nav import ads, daily, navigator, song_select
 from ournotes_auto.nav.ads import (
     AD_JOBS,
     AD_TIMEOUT_S,
@@ -814,6 +814,19 @@ def test_studio_skip_on_highest_band_at_the_other_end(clock):
     nav = ad_nav(game, clock)
     assert nav.run_ads(["studio"]) == []
     assert (game.state, game.watched, game.band, game.opened[-1]) == ("home", 1, "mewtype", "mewtype")
+    assert_clean(game)
+
+
+def test_long_studio_ad_does_not_restart_on_reward(clock, monkeypatch):
+    """在 SKIP 弹窗和奖励页之间播放的广告不计入未知页超时。"""
+    monkeypatch.setattr(navigator, "time", ads.time)
+    plan = [[Seg(55, "count"), Seg(math.inf, "granted", True)]]
+    game = AdGame(clock, plan=plan)
+    nav = ad_nav(game, clock, restart_app=lambda: pytest.fail("广告结束后误重启"))
+    assert nav.run_ads(["studio"], studio_band="mygo") == []
+    assert clock[0] > navigator.UNKNOWN_STUCK_S
+    assert (game.state, game.studio, game.watched) == ("home", 0, 1)
+    assert [p for s, p in game.taps if s == "daily_studio_reward"] == [BTN_STUDIO_OK]
     assert_clean(game)
 
 

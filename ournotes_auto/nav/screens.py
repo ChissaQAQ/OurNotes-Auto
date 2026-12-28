@@ -247,13 +247,14 @@ SKIP_TEXTS = ("跳过", "SKIP")
 SKIP_BTN_ROI: Rect = (720, 640, 120, 50)
 SKIP_LEFT_ROI: Rect = (680, 590, 160, 45)
 PLAYER_MENU_ROI: Rect = (1150, 140, 100, 60)  # 故事播放菜单里的 SKIP
-# 主界面角色对话：名牌在 (368,506)，台词在下面的方框里、左边 x≈372；虚化的背景读不出字，这条线以上什么都没有。
+# 主界面角色对话：名牌在 (368,506)，台词在下面的方框里、左边 x≈372；虚化的背景通常读不出字。
 # 故事播放画面也是名牌加台词，但台词从 x≈312 开始（导航还会先按右上角的菜单按钮认故事播放）
 HOME_TALK_NAME_ROI: Rect = (300, 475, 160, 60)
 HOME_TALK_NAME_MAX = 8  # 名牌上只有角色名
 HOME_TALK_LINE_ROI: Rect = (355, 525, 600, 125)
 HOME_TALK_LINE_LEFT = (355, 395)
 HOME_TALK_TOP = 470
+HOME_TALK_CHARACTER_ROI: Rect = (450, 180, 380, 275)
 # 加载、下载中的画面认不出，但可能持续很久（下载数据、故事），不算卡住
 LOADING_TEXTS = ("LOADING", "下载", "%")
 
@@ -564,8 +565,16 @@ def classify(items: list[OcrItem]) -> Screen:
 
 def home_talk(items: list[OcrItem]) -> bool:
     """主界面上点到角色弹出的对话（见 HOME_TALK_NAME_ROI）。"""
-    if any(it.cy < HOME_TALK_TOP for it in items):
-        return False
+    above = [it for it in items if it.cy < HOME_TALK_TOP]
+    if above:
+        # 角色立绘偶尔被读成单个大字母（实测 79×81 的 D）。顶栏、正常字号和多处文字仍排除。
+        it = above[0]
+        if not (
+            len(above) == 1 and in_roi(it, HOME_TALK_CHARACTER_ROI)
+            and 50 <= it.h <= 110 and 0.75 * it.h <= it.w <= 1.25 * it.h
+            and re.fullmatch("[A-Za-z]", it.text.strip())
+        ):
+            return False
     name = any(in_roi(it, HOME_TALK_NAME_ROI) and len(_compact(it.text)) <= HOME_TALK_NAME_MAX for it in items)
     left, right = HOME_TALK_LINE_LEFT
     return name and any(in_roi(it, HOME_TALK_LINE_ROI) and left <= it.x <= right for it in items)

@@ -114,6 +114,7 @@ def _runner(cfg: DeviceConfig, timeout_s: float):
 
 
 MONKEY_NO_APP = 252  # monkey 找不到这个包名能启动的界面（没装）时退出码是 -4
+SERVER_WAIT_S = 30.0  # 冷启动时模拟器的窗口焦点可能比游戏进程晚很多才出现（#172）
 
 
 def _launch(run, serial: str, package: str) -> None:
@@ -160,6 +161,29 @@ def _focus(run, serial: str) -> str | None:
     return m.group(1) if m else None
 
 
+def _foreground_package(run, serial: str) -> str | None:
+    """启动时优先看窗口焦点。白屏期间没有焦点时，只采信唯一处于 resumed 状态的应用。"""
+    focus = _focus(run, serial)
+    if focus:
+        return focus.partition("/")[0]
+    try:
+        out = run("-s", serial, "shell", "dumpsys", "activity", "activities", check=False)
+    except subprocess.TimeoutExpired:
+        return None  # 备用查询超时，自动选服仍可继续检查安装列表
+    if out.returncode != 0:
+        return None
+    # 栈里也会列出后台游戏和历史记录，不能只搜包名。多个显示屏的结果有冲突时继续等。
+    resumed = set(
+        re.findall(
+            r"^[ \t]*(?:topResumedActivity|mResumedActivity|ResumedActivity)[ \t]*[:=][ \t]*"
+            r"ActivityRecord\{[^}\r\n]*?[ \t]([\w.]+)/",
+            out.stdout.decode("utf-8", "replace"),
+            re.M,
+        )
+    )
+    return resumed.pop() if len(resumed) == 1 else None
+
+
 def _in_front(run, serial: str, package: str) -> bool:
     """游戏的界面在前台（获得焦点的窗口属于它）；读不到时当作在前台。"""
     focus = _focus(run, serial)
@@ -172,8 +196,9 @@ def app_running(cfg: DeviceConfig, timeout_s: float = 15.0) -> bool:
 
 
 def app_in_front(cfg: DeviceConfig, timeout_s: float = 15.0) -> bool:
-    serial, run = _runner(cfg, timeout_s)
-    return _in_front(run, serial, cfg.package)
+    """试点前必须读到目标包的焦点，不能沿用启动时的宽松判断。"""
+    focus = front_window(cfg, timeout_s)
+    return focus is not None and focus.startswith(cfg.package + "/")
 
 
 def front_window(cfg: DeviceConfig, timeout_s: float = 15.0) -> str | None:
@@ -192,7 +217,12 @@ def start_app(cfg: DeviceConfig, timeout_s: float = 30.0) -> bool:
     """游戏没在运行时启动它，在后台时切回前台（不重启），返回是否启动或切换了。"""
     serial, run = _runner(cfg, timeout_s)
     if _running(run, serial, cfg.package):
-        if _in_front(run, serial, cfg.package):
+        if cfg.server:
+            # 焦点未知时，进程存在也可能只是留在后台，仍需拉起目标客户端。
+            in_front = _foreground_package(run, serial) == cfg.package
+        else:
+            in_front = _in_front(run, serial, cfg.package)
+        if in_front:
             return False
         logger.info("游戏在后台，经 adb（%s）切回前台", serial)
     else:
@@ -224,7 +254,7 @@ def _auto_package(cfg: DeviceConfig, timeout_s: float) -> str:
 
     serial, run = _runner(cfg, timeout_s)
     packages = (*INTL_PACKAGES, JP_PACKAGE)
-    front = (_focus(run, serial) or "").partition("/")[0]
+    front = _foreground_package(run, serial)
     if front in packages:
         return front
     out = run("-s", serial, "shell", "pm", "list", "packages", "sirius").stdout
@@ -272,11 +302,19 @@ def confirm_server(cfg: DeviceConfig, stop: threading.Event) -> None:
     """切服后先核对模拟器焦点，防止启动命令成功但触控仍落在另一个服。"""
     from ..context import SetupError
 
-    serial, run = _runner(cfg, 5.0)
-    for attempt in range(5):
+    deadline = time.monotonic() + SERVER_WAIT_S
+    run = None
+    waiting = False
+    while not stop.is_set():
+        try:
+            if run is None:
+                serial, run = _runner(cfg, 2.0)
+            front = _foreground_package(run, serial)
+        except subprocess.TimeoutExpired:
+            logger.debug("等待游戏前台时 adb 查询超时，稍后重试")
+            front = None
         if stop.is_set():
             return
-        front = (_focus(run, serial) or "").partition("/")[0]
         if front == cfg.package:
             path = _last_server(serial)
             if release.read_json(path) != front:
@@ -285,9 +323,17 @@ def confirm_server(cfg: DeviceConfig, stop: threading.Event) -> None:
                 except OSError as e:
                     logger.warning("保存上次使用的服务器失败：%s", e)
             return
-        if attempt < 4 and stop.wait(0.5):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SetupError(
+                f"等待 {SERVER_WAIT_S:g} 秒仍无法确认目标游戏 {cfg.package} 已在模拟器前台"
+                f"（当前为 {front or '未知'}），停止操作"
+            )
+        if not waiting:
+            logger.info("等待 %s 进入模拟器前台（当前为 %s，最多 %g 秒）", cfg.package, front or "未知", SERVER_WAIT_S)
+            waiting = True
+        if stop.wait(min(1.0, remaining)):
             return
-    raise SetupError(f"无法确认目标游戏 {cfg.package} 已在模拟器前台（当前为 {front or '未知'}），停止操作")
 
 
 def resolve_package(cfg: DeviceConfig, timeout_s: float = 15.0) -> None:
@@ -310,7 +356,7 @@ def _resolve_intl(cfg: DeviceConfig, timeout_s: float) -> None:
             return
         if cfg.package in installed:
             if cfg.server == "intl":
-                front = (_focus(run, serial) or "").partition("/")[0]
+                front = _foreground_package(run, serial)
                 if front in INTL_PACKAGES:
                     cfg.package = front
                     return

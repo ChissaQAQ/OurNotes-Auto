@@ -1,3 +1,12 @@
+# What's New in v0.3.1.1
+
+- Fixed tasks stopping too early when the game was slow to appear in the foreground on startup (#172).
+- Fixed the game restarting on the studio practice reward screen after a long ad.
+- Fixed a stall when character dialogue on the home screen went unrecognized.
+- On unrecognized screens, recovery taps and Back now wait for the game window to regain focus and skip detected ads and store pages.
+
+See https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.3.1.1
+
 # What's New in v0.3.1
 
 - New configurations detect the International or Japanese client automatically. Saved choices are preserved. For Korean, select 한국어 manually.
