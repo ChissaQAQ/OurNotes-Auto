@@ -17,6 +17,15 @@ def it(x, y, text, w=60, h=22):
     return OcrItem(x, y, w, h, text)
 
 
+def test_compact_text_is_cached_per_item():
+    original = "　激\t奏\n舞\u00a0台 "
+    item = it(10, 20, original)
+    other = it(10, 20, "返回主页")
+    assert item.compact == "激奏舞台" and item.compact is item.compact
+    assert item.text == original and item == it(10, 20, original)
+    assert other.compact == "返回主页"
+
+
 COMMON = [
     it(110, 10, "リザルト", 90),
     it(610, 15, "EXPERT Lv.24", 100),

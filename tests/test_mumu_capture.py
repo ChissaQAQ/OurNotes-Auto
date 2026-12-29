@@ -1,5 +1,6 @@
 """MuMu 截图失败时的重试与重连（#119：以前截图失败一次就当作意外错误把任务停掉）。"""
 
+import logging
 import time
 
 import numpy as np
@@ -92,3 +93,49 @@ def test_capture_gives_up_when_resolution_changed(clock):
     ipc = FlakyIpc(fails=10**6, size_after=(8, 6))
     with pytest.raises(MuMuIpcError, match="分辨率从 4x3 变成了 8x6"):
         mumu.MuMuFrameSource(ipc).grab()
+
+
+@pytest.mark.parametrize("shape", [(3, 4), (13, 27), (720, 1280), (1080, 1920)])
+def test_frame_conversion_does_not_alias_ipc_or_previous_frame(shape):
+    raw = np.random.default_rng(5).integers(0, 256, (*shape, 4), dtype=np.uint8)
+    ipc = FlakyIpc(0)
+    ipc.capture_raw = lambda: raw
+    source = mumu.MuMuFrameSource(ipc)
+    expected = raw[::-1, :, 2::-1].copy()
+    frame, t = source.grab()
+    assert frame.flags.c_contiguous and np.array_equal(frame, expected)
+    raw.fill(0)
+    second, t2 = source.grab()
+    assert not second.any() and t2 >= t
+    assert np.array_equal(frame, expected)
+
+
+def test_signature_reuse_and_sync_report(caplog):
+    raw = np.zeros((17, 25, 4), dtype=np.uint8)
+    ipc = FlakyIpc(0)
+    seq = iter([(0, 0, 1), (0, 0, 3), (1, 1, 0), (16, 24, 2), (0, 0, 1)])
+
+    def capture():
+        raw[next(seq)] += 1
+        return raw
+
+    ipc.capture_raw = capture
+    source = mumu.MuMuFrameSource(ipc, idle_s=10)
+    with caplog.at_level(logging.DEBUG, logger=mumu.__name__), source.measure_sync():
+        source.grab()
+        frame, _ = source.grab()
+        assert frame[0, 24, 0] == 1  # 忽略 alpha 变化和未采样像素
+        buffers = {id(source._sample), id(source._prev)}
+        source.grab()
+        assert {id(source._sample), id(source._prev)} == buffers
+    assert source._stats is None and caplog.text.count("同步耗时") == 1
+    assert "取帧 3 次，IPC 5 次" in caplog.text
+
+
+def test_idle_frame_and_failed_sync_do_not_retain_stats(caplog):
+    source = mumu.MuMuFrameSource(FlakyIpc(0), idle_s=0)
+    with caplog.at_level(logging.DEBUG, logger=mumu.__name__), pytest.raises(InterruptedError), source.measure_sync():
+        source.grab()
+        source.grab()
+        raise InterruptedError
+    assert source._stats is None and "取帧 2 次，IPC 2 次" in caplog.text

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import secrets
@@ -30,7 +31,7 @@ RECENT_WINDOW = 10
 RECENT_MIN = 5
 
 
-@dataclass
+@dataclass(slots=True)
 class PlayResult:
     music_id: int
     difficulty: str
@@ -73,7 +74,7 @@ def parse_result(line: str) -> PlayResult:
     return r
 
 
-@dataclass
+@dataclass(slots=True)
 class ArenaResult:
     """激奏舞台的一局（``arena.jsonl``），读不到的项为 None。演奏了、读到了结算页的，判定数同时照常记在
     ``records.jsonl`` 里（修正 offset、统计用）。"""
@@ -541,16 +542,88 @@ class RecordStore:
         return new - old
 
 
-def _load(path: Path, parse, limit: int | None) -> list:
-    """按时间排好的记录（读不了的行不要）的最后 ``limit`` 条（None 为全部）。"""
-    if not path.exists():
-        return []
+def _parse_rows(lines, parse) -> list:
     out = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in lines:
         with suppress(TypeError, ValueError, AttributeError):
             out.append(parse(line))
     out.sort(key=lambda r: r.timestamp)
+    return out
+
+
+def _load(path: Path, parse, limit: int | None) -> list:
+    """按时间排好的记录（读不了的行不要）的最后 ``limit`` 条（None 为全部）。"""
+    try:
+        with path.open(encoding="utf-8") as f:
+            out = _parse_rows(f, parse)
+    except FileNotFoundError:
+        return []
     return out if limit is None else out[-limit:] if limit > 0 else []
+
+
+class HistoryCache:
+    """供一次任务的统计刷新复用。只保留解析结果，逐块核对旧内容，改写或乱序追加时更换列表。"""
+
+    MAX_BYTES = 16 * 1024 * 1024
+
+    def __init__(self, path: Path, parse):
+        self.path = path
+        self.parse = parse
+        self.generation = 0  # 旧记录发生变化时，让增量统计作废
+        self.cacheable = True
+        self._rows: list = []
+        self._size = 0
+        self._digest = b""
+
+    def read(self) -> list:
+        try:
+            f = self.path.open("rb")
+        except FileNotFoundError:
+            if self._size:
+                self._reset()
+            self.cacheable = True
+            return self._rows
+        with f:
+            digest = hashlib.sha256()
+            while f.tell() < self._size:
+                chunk = f.read(min(self._size - f.tell(), 256 * 1024))
+                if not chunk:
+                    break
+                digest.update(chunk)
+            if self._size and digest.digest() != self._digest:
+                self._reset()
+                f.seek(0)
+                digest = hashlib.sha256()
+
+            complete = True
+
+            def lines():
+                nonlocal complete
+                for line in f:
+                    digest.update(line)
+                    complete = line.endswith(b"\n")
+                    yield line.decode("utf-8")
+
+            tail = _parse_rows(lines(), self.parse)
+            size = f.tell()
+        if tail and self._rows and tail[0].timestamp < self._rows[-1].timestamp:
+            self._rows = sorted(self._rows + tail, key=lambda r: r.timestamp)
+            self.generation += 1
+        else:
+            self._rows.extend(tail)
+        rows = self._rows
+        self.cacheable = complete and size <= self.MAX_BYTES
+        if self.cacheable:
+            self._size, self._digest = size, digest.digest()
+        else:  # 末行可能还没写完，下次从头读。超大的文件也不常驻内存。
+            self._reset()
+        return rows
+
+    def _reset(self) -> None:
+        self.generation += 1
+        self._rows = []
+        self._size = 0
+        self._digest = b""
 
 
 def _recenter(state: dict, note_speed: float, limit: float) -> float:

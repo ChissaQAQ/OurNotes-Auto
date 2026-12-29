@@ -24,6 +24,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import suppress
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -32,7 +33,7 @@ from urllib.parse import quote
 
 from . import release, stats_window
 from .agent.logs import client_name
-from .records import CHORE_ADS, CHORE_RECRUITS, ArenaResult, Chore, PlayResult, RecordStore
+from .records import CHORE_ADS, CHORE_RECRUITS, ArenaResult, Chore, HistoryCache, PlayResult, RecordStore, parse_arena, parse_result
 from .report import ChartStats
 from .sources import DIFFICULTIES
 
@@ -611,14 +612,26 @@ def compute(
     early = [r.timestamp for r in records if outside(r.timestamp)]
     gaps = [b - a for a, b in zip(early, early[1:]) if b - a <= GAP_S]
     typical = median(gaps) if gaps else 0.0  # 每段开头那局算一局的典型时长
+    return _accumulate(Totals(lib=library or Library()), {}, records, sessions, games, chores, outside, typical)
+
+
+def _accumulate(
+    totals: Totals,
+    reached: dict[str, float],
+    records: Sequence[PlayResult],
+    sessions: Sequence[Session],
+    games: Sequence[ArenaResult],
+    chores: Sequence[Chore],
+    outside: Callable[[float], bool] | None = None,
+    typical: float = 0.0,
+) -> tuple[Totals, dict[str, float]]:
+    """合并已按时间排列的事件。只追加本次运行内的记录时，无需估算时长。"""
     events: list[tuple[float, PlayResult | Session | ArenaResult | Chore]] = [(r.timestamp, r) for r in records]
     events += [(s.end, s) for s in sessions]
     events += [(g.timestamp, g) for g in games]
     events += [(c.timestamp, c) for c in chores]
     events.sort(key=lambda e: e[0])
-    totals = Totals(lib=library or Library())
-    reached: dict[str, float] = {}
-    pending = list(ACHIEVEMENTS)
+    pending = [a for a in ACHIEVEMENTS if a.id not in reached]
     prev: float | None = None
     segment = 0.0
     for when, item in events:
@@ -631,7 +644,7 @@ def compute(
             totals.add_chore(item)
         else:
             totals.add_play(item)
-            if outside(when):
+            if outside is not None and outside(when):
                 if prev is not None and when - prev <= GAP_S:
                     step = when - prev
                     segment += step
@@ -649,6 +662,64 @@ def compute(
                 left.append(a)
         pending = left
     return totals, reached
+
+
+class _StatsCache:
+    """一次任务内的统计。把仍在变的本次运行单独加在最后，之前的累计值只需补算新增事件。"""
+
+    def __init__(self, data_dir: Path):
+        store = RecordStore(data_dir)
+        self.plays = HistoryCache(store.records_path, parse_result)
+        self.games = HistoryCache(store.arena_path, parse_arena)
+        self._key = None
+        self._until = 0.0
+        self.reused = 0
+        self.play_blocks: list[tuple[tuple[PlayResult, ...], str]] = []
+
+    def calculate(
+        self, records: list[PlayResult], sessions: list[Session], library: Library,
+        games: list[ArenaResult], chores: list[Chore], live: Session,
+    ) -> tuple[Totals, dict[str, float]]:
+        self.reused = 0
+        # running 里的时间保留一位小数，向上取整的那份有时会在 _dedupe 里胜出。
+        # 和完整统计使用同一份运行记录，开始时刻的小数变化只有跨过事件时才会使历史作废。
+        identity = session_key(live)
+        live = next((s for s in sessions if session_key(s) == identity), live)
+        past = [s for s in sessions if s is not live]
+        # 并行运行、时钟回拨、导入了未来的记录等情况下，沿用完整计算的覆盖区间和事件顺序。
+        if (not self.plays.cacheable or not self.games.cacheable or len(past) == len(sessions)
+                or live.end < live.start or any(s.end >= live.start for s in past)
+                or any(rows and rows[-1].timestamp > live.end for rows in (records, games, chores))):
+            self._key = None
+            return compute(records, sessions, library, games, chores)
+
+        def split(at):
+            return tuple(bisect.bisect_left(rows, at, key=lambda r: r.timestamp) for rows in (records, games, chores))
+
+        early = split(live.start)
+
+        def key(counts):
+            # 两个大文件已逐块核对前缀，补录更早的记录也会改变计数。日常还含从截图推断的招募。
+            return (identity, early, self.plays.generation, self.games.generation, counts, past, chores[:counts[2]])
+
+        counts = split(self._until)
+        if self._until <= live.end and self._key == key(counts) and self._totals.lib == library:
+            totals, reached = self._totals, self._reached
+            self.reused = counts[0]
+        else:
+            # 运行前缺少时间记录的局要一并估算时长。本次运行内的局都有时间记录，不影响估算。
+            counts = early
+            i, j, k = counts
+            totals, reached = compute(records[:i], past, deepcopy(library), games[:j], chores[:k])
+        i, j, k = counts
+        a, b, c = split(live.end)
+        self._key = None  # 中途异常时不复用加了一半的数据
+        _accumulate(totals, reached, records[i:a], (), games[j:b], chores[k:c])
+        self._totals, self._reached = totals, reached
+        self._until = live.end
+        self._key = key((a, b, c))
+        # 同一时刻的演奏、运行、对局和日常有固定先后顺序，放在一起算，保留成就首次达成时间。
+        return _accumulate(deepcopy(totals), reached.copy(), records[a:], [live], games[b:], chores[c:])
 
 
 def load_unlocked(path: Path) -> dict[str, float] | None:
@@ -696,6 +767,7 @@ class View:
     arena: list[ArenaResult] = field(default_factory=list)  # 激奏舞台的每一局，新的在前
     recruits: list[RecruitShot] = field(default_factory=list)  # 招募结果的截图，新的在前
     chores: list[Chore] = field(default_factory=list)  # 日常记录（见 load_chores），从旧到新
+    play_blocks: list[tuple[tuple[PlayResult, ...], str]] | None = field(default=None, repr=False, compare=False)
 
 
 ARENA_MATCH_S = 30.0  # 激奏舞台的一局最多比它的演奏记录晚这么久（对局都要几分钟，不会认错局）
@@ -727,6 +799,8 @@ def load_chores(data_dir: Path, shots: Sequence[RecruitShot] | None = None) -> l
 def arena_plays(records: list[PlayResult], games: list[ArenaResult]) -> set[int]:
     """``records`` 里哪几条（下标）是激奏舞台打的：演奏了的每一局对应同一首歌、时间不晚于它的最近一条。
     两边记的是同一个时间（见 ``Runner._play_arena``），差一点（以前的调试版先记演奏、再记对局）也认。"""
+    if not games:
+        return set()
     by_song: dict[int, list[tuple[float, int]]] = {}
     for i, r in enumerate(records):
         by_song.setdefault(r.music_id, []).append((r.timestamp, i))
@@ -790,11 +864,13 @@ def refresh(
     live: Session | None = None,
     now: float | None = None,
     library: Library | None = None,
+    cache: _StatsCache | None = None,
 ) -> View:
     """重新统计、记下新解锁的成就（日志里各报一行）、写出几个页面。``live`` 是这个进程正在运行的这次，
     别的实例正在运行的从 ``data/running`` 读。``title`` 没给时按曲库（``library``）显示曲名。"""
     from . import stats_page
 
+    started = time.perf_counter()
     d = Path(data_dir)
     mine = [live] if live is not None else []
     others, busy = [], []
@@ -805,12 +881,17 @@ def refresh(
                 busy.append(s)
     sessions = _dedupe(load_sessions(d) + others + mine)
     running = [s for s in sessions if any(s is r for r in busy + mine)]
-    records = RecordStore(d).history(limit=None)
+    records = cache.plays.read() if cache else RecordStore(d).history(limit=None)
     library = library or Library()
-    games = RecordStore(d).arena_history(limit=None)
+    games = cache.games.read() if cache else RecordStore(d).arena_history(limit=None)
     shots = recruit_shots(d)
     chores = load_chores(d, shots)
-    totals, reached = compute(records, sessions, library, games, chores)
+    loaded = time.perf_counter()
+    if cache is not None and live is not None:
+        totals, reached = cache.calculate(records, sessions, library, games, chores, live)
+    else:
+        totals, reached = compute(records, sessions, library, games, chores)
+    counted = time.perf_counter()
     stored = load_unlocked(d / UNLOCKED)
     known = stored or {}
     new = [a for a in ACHIEVEMENTS if a.id in reached and a.id not in known]
@@ -832,14 +913,25 @@ def refresh(
         totals, unlocked, sessions, time.time() if now is None else now, title or library.title, running, plays, library, doing, arena,
         shots, chores,
     )
+    if cache is not None:
+        if not plays or not cache.plays.cacheable:
+            cache.play_blocks.clear()
+        else:
+            view.play_blocks = cache.play_blocks
     root = d.resolve().parent
     release.write_text(d / PAGE_MD, render_md(view, d / PAGE_HTML, _client(root)))
     _write_button(d, stats_page.render_mxu_button())
     release.write_text(d / PAGE_MXU, stats_page.render_mxu_md(view, mxu_buttons(d)))
     page = stats_page.render_html(view)
     ver = hashlib.sha1(page.encode("utf-8")).hexdigest()[:12]
-    release.write_text(d / PAGE_HTML, page.replace(VER_MARK, ver, 1))
+    page = page.replace(VER_MARK, ver, 1)  # 写入时还要转换换行和 UTF-8，先释放替换前的整页
+    release.write_text(d / PAGE_HTML, page)
     release.write_text(d / PAGE_VER, f'statsVer("{ver}");\n')  # 写完页面再写版本，页面看到新版本时读到的一定是新页面
+    logger.debug(
+        "统计刷新 %d 局（复用 %d 局），读取 %.0fms，累计 %.0fms，生成和写入 %.0fms",
+        len(records), cache.reused if cache and live else 0, 1000 * (loaded - started), 1000 * (counted - loaded),
+        1000 * (time.perf_counter() - counted),
+    )
     return view
 
 
@@ -875,6 +967,7 @@ class Tracker:
         self._lock = release.FileLock(self.file.with_suffix(".lock"))
         self._failed = False
         self._last_snapshot = None
+        self._cache = _StatsCache(self.dir)
         self.now: dict = {}  # 正在做什么（见 status），和运行记录一起写在 running/<id>.json 里
 
     def start(self) -> None:
@@ -885,7 +978,10 @@ class Tracker:
         self._safe(self._update, stats, False)
 
     def finish(self, stats) -> None:
-        self._safe(self._update, stats, True)
+        try:
+            self._safe(self._update, stats, True)
+        finally:
+            self._cache = None
 
     def status(self, kind: str, detail: str = "", **extra) -> None:
         """正在做什么：``kind`` 如 ``play`` ``lb``（统计页上显示成什么见 :data:`.stats_page.LIVE_KINDS`），
@@ -961,7 +1057,7 @@ class Tracker:
             if snapshot == self._last_snapshot:
                 write_live(self.dir)
                 return None
-        view = refresh(self.dir, self.title, None if done else self.session, self.clock(), self.library)
+        view = refresh(self.dir, self.title, None if done else self.session, self.clock(), self.library, self._cache)
         if not done:
             self._last_snapshot = snapshot
         return view

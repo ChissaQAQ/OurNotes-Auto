@@ -6,12 +6,14 @@ import json
 import logging
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from ..config import DeviceConfig
-from .mumu_ipc import RET_FAILED, MuMuIpc, MuMuIpcError
+from .mumu_ipc import RET_FAILED, MuMuIpc, MuMuIpcError, frame_bgr
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +21,27 @@ logger = logging.getLogger(__name__)
 # 都不行才抛出（#119：以前截图失败一次就当作意外错误把任务停掉）
 RECOVER_S = 10.0
 RECOVER_STEP_S = 1.0
+
+
+class _CaptureStats:
+    """仅在首音同步期间累计耗时。不保留截图，也不逐帧写日志。"""
+
+    def __init__(self):
+        self.start = time.perf_counter()
+        self.captures = self.frames = 0
+        self.ipc_s = self.ipc_max = self.convert_s = self.grab_s = 0.0
+        self.last_frame = None
+        self.max_gap = 0.0
+
+    def report(self):
+        elapsed = time.perf_counter() - self.start
+        logger.debug(
+            "同步耗时 %.0fms：取帧 %d 次，IPC %d 次（平均 %.2fms，最大 %.2fms），"
+            "图像转换平均 %.2fms，最大帧间隔 %.1fms，跟踪等 %.0fms",
+            elapsed * 1000, self.frames, self.captures, self.ipc_s * 1000 / max(1, self.captures),
+            self.ipc_max * 1000, self.convert_s * 1000 / max(1, self.frames),
+            self.max_gap * 1000, (elapsed - self.grab_s) * 1000,
+        )
 
 
 class MuMuFrameSource:
@@ -33,6 +56,8 @@ class MuMuFrameSource:
         self.ipc = ipc
         self.idle_s = idle_s
         self._prev: np.ndarray | None = None
+        self._sample: np.ndarray | None = None
+        self._stats: _CaptureStats | None = None
         self._last = 0.0
         self._lock = threading.Lock()
 
@@ -40,17 +65,59 @@ class MuMuFrameSource:
     def size(self) -> tuple[int, int]:
         return self.ipc.width, self.ipc.height
 
+    @contextmanager
+    def measure_sync(self):
+        if not logger.isEnabledFor(logging.DEBUG):
+            yield
+            return
+        self._stats = stats = _CaptureStats()
+        try:
+            yield
+        finally:
+            self._stats = None
+            stats.report()
+
+    def _changed(self, raw: np.ndarray) -> bool:
+        # 两块小缓冲交替使用。不能把共享的 raw 视图留到下一次 IPC 调用。
+        sample = raw[::8, ::8, :3]
+        if self._sample is None or self._sample.shape != sample.shape:
+            self._sample = np.empty_like(sample)
+        np.copyto(self._sample, sample)
+        if self._prev is not None and self._prev.shape == sample.shape and cv2.norm(
+            self._prev, self._sample, cv2.NORM_INF
+        ) == 0:
+            return False
+        self._prev, self._sample = self._sample, self._prev
+        return True
+
     def grab(self) -> tuple[np.ndarray, float]:
         with self._lock:
+            stats = self._stats
+            if stats:
+                begin = time.perf_counter()
             while True:
+                if stats:
+                    before = time.perf_counter()
                 raw = self._capture()
                 t = time.perf_counter()
-                sig = raw[::8, ::8, :3].copy()  # 抽样比较，约 0.1ms
-                changed = self._prev is None or not np.array_equal(sig, self._prev)
-                if changed or t - self._last >= self.idle_s:
-                    self._prev = sig
+                if stats:
+                    stats.captures += 1
+                    stats.ipc_s += t - before
+                    stats.ipc_max = max(stats.ipc_max, t - before)
+                if self._changed(raw) or t - self._last >= self.idle_s:
                     self._last = t
-                    return np.ascontiguousarray(raw[::-1, :, 2::-1]), t
+                    if stats:
+                        converting = time.perf_counter()
+                    frame = frame_bgr(raw)
+                    if stats:
+                        end = time.perf_counter()
+                        stats.frames += 1
+                        stats.grab_s += end - begin
+                        stats.convert_s += end - converting
+                        if stats.last_frame is not None:
+                            stats.max_gap = max(stats.max_gap, t - stats.last_frame)
+                        stats.last_frame = t
+                    return frame, t
 
     def _capture(self) -> np.ndarray:
         """截一张；失败时先重试（每次按包名重新查游戏的 display），还不行就重连一次，都失败才抛 :class:`MuMuIpcError`。

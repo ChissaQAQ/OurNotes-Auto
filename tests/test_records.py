@@ -19,18 +19,62 @@ from ournotes_auto.records import (
     CHORE_RECRUITS,
     ArenaResult,
     Chore,
+    HistoryCache,
     PlayResult,
     RecordStore,
     game_day,
     next_game_day,
     parse_arena,
     parse_chore,
+    parse_result,
     suggest_offset_delta,
 )
 
 # 实测（MuMu，迷星叫 EASY，91 个有时机的判定）：offset=0 时整体晚约 8ms，
 # 按键离散度约 1.5ms，PERFECT 中心 ±2.4ms 内不标 FAST/SLOW
 LATE_MS, SPREAD_MS, UNMARKED_MS, TIMED = 8.0, 1.5, 2.4, 91
+
+
+def test_history_cache_reads_only_appended_rows_and_rechecks_prefix(tmp_path):
+    store = RecordStore(tmp_path)
+    parsed = []
+
+    def parse(line):
+        parsed.append(line)
+        return parse_result(line)
+
+    cache = HistoryCache(store.records_path, parse)
+    assert cache.read() == []
+    store.append(PlayResult(1, "expert", timestamp=2))
+    assert cache.read() == store.history()
+    assert cache.read() == store.history() and len(parsed) == 1
+    stamp = cache.generation
+    store.append(PlayResult(2, "expert", timestamp=3))
+    assert cache.read() == store.history() and len(parsed) == 2 and cache.generation == stamp
+    store.append(PlayResult(3, "expert", timestamp=1))
+    assert cache.read() == store.history() and len(parsed) == 3 and cache.generation != stamp
+    path = store.records_path
+    old = path.stat()
+    path.write_bytes(path.read_bytes().replace(b"expert", b"master"))
+    os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+    assert cache.read() == store.history() and len(parsed) == 6
+    path.write_bytes(path.read_bytes().splitlines(keepends=True)[0])
+    assert cache.read() == store.history()
+    path.unlink()
+    assert cache.read() == []
+
+
+def test_history_cache_does_not_keep_partial_or_oversized_files(tmp_path):
+    store = RecordStore(tmp_path)
+    cache = HistoryCache(store.records_path, parse_result)
+    raw = json.dumps(asdict(PlayResult(1, "expert", timestamp=1))).encode()
+    store.records_path.write_bytes(b"invalid\n" + raw[:45])
+    assert cache.read() == [] and not cache.cacheable
+    with store.records_path.open("ab") as f:
+        f.write(raw[45:] + b"\r\n")
+    assert cache.read() == store.history() and cache.cacheable
+    cache.MAX_BYTES = 50
+    assert cache.read() == store.history() and not cache.cacheable and not cache._rows
 
 
 def fake_result(offset, rng):

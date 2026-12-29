@@ -17,9 +17,17 @@ import threading
 import time
 from ctypes import POINTER, byref, c_char_p, c_int, c_ubyte, c_uint, c_wchar_p
 
+import cv2
 import numpy as np
 
 logger = logging.getLogger(__name__)
+
+
+def frame_bgr(raw: np.ndarray) -> np.ndarray:
+    """从共享的倒序 RGBA 缓冲生成独立、连续的 BGR 图。只在新图上原地翻转。"""
+    frame = cv2.cvtColor(raw, cv2.COLOR_RGBA2BGR)
+    return cv2.flip(frame, 0, dst=frame)
+
 
 _SIGS: dict[str, tuple[list, object]] = {
     "nemu_connect": ([c_wchar_p, c_int], c_int),
@@ -254,8 +262,7 @@ class MuMuIpc:
 
     def screenshot(self) -> np.ndarray:
         """BGR、自上而下的图像。"""
-        raw = self.capture_raw()
-        return np.ascontiguousarray(raw[::-1, :, 2::-1])
+        return frame_bgr(self.capture_raw())
 
     # ------------------------------------------------------------ 触控（截图坐标）
     def _chk(self, name: str, ret: int) -> None:

@@ -484,6 +484,50 @@ def test_tracker_skips_intro_light(light, play_at, pause, min_start, fooled):
     assert abs(result.arrival - (light if fooled else song)) * 1000 < 10, (result.arrival, result.notes)
 
 
+@pytest.mark.parametrize("probes,white", [(False, 0), (True, 130)])
+def test_reused_tracking_buffers_match_reference(probes, white):
+    rng = np.random.default_rng(2026)
+    params = SyncParams(min_whiteness=white, bar_line_ratio=0.5 if probes else 0)
+    tr = NoteTracker(Geometry(W, H), params, 5000, [Span(8, 14)])
+    previous = None
+    for i in range(5):
+        frame = rng.integers(0, 256, (H, W, 3), dtype=np.uint8)
+        expected = frame[tr.y_from:tr.y_to, tr.x_from:tr.x_to]
+        if probes:
+            expected = np.concatenate([expected, frame[tr._probe_y, tr._probe_x]], axis=1)
+        expected = expected.astype(np.int16)
+        tr.feed(frame, i / 60)
+        np.testing.assert_array_equal(tr._prev, expected)
+        if previous is not None:
+            for gate in (False, True):
+                diff = np.abs(expected - previous).max(axis=2).astype(np.float32)
+                if gate:
+                    diff[expected.max(axis=2) < params.min_brightness] = 0
+                    diff[expected.min(axis=2) < white] = 0
+                inner = tr._weights.shape[1]
+                scores = (diff[:, :inner] * tr._weights).sum(axis=1)
+                if probes and gate:
+                    scores[tr._bar_rows(expected[:, inner:], previous[:, inner:])] = 0
+                np.testing.assert_array_equal(tr._row_scores(tr._prev, previous, gate), scores)
+        previous = expected
+
+
+def test_tracking_buffers_released_when_stopped():
+    import threading
+
+    stop = threading.Event()
+    tr = NoteTracker(Geometry(W, H), SyncParams(), 5000, [Span(8, 14)], record_frames=1)
+
+    class Source:
+        def grab(self):
+            stop.set()
+            return np.zeros((H, W, 3), np.uint8), 0.0
+
+    with pytest.raises(InterruptedError):
+        tr.wait(Source(), stop)
+    assert tr._buffers is None and len(tr._record) == 1
+
+
 def test_dump_and_replay(tmp_path):
     from ournotes_auto.player.sync import replay_dump
 

@@ -204,6 +204,38 @@ def _search_horizon(sse, y_min: float, judge_y: float) -> float:
     return y_min - (lo + hi) / 2
 
 
+class _FrameBuffers:
+    """每次同步复用。跟踪区是三通道 BGR，右侧的轨道采样点只用于检查小节线。"""
+
+    def __init__(self, height: int, width: int, probes: int):
+        self.current = np.empty((height, width + probes, 3), np.int16)
+        self.reference = np.empty_like(self.current)
+        self.delta = np.empty((height, width, 3), np.int16)
+        self.channel = np.empty((height, width), np.int16)
+        self.weighted = np.empty((height, width), np.float32)
+        self.mask = np.empty((height, width), bool)
+
+    def _reduce(self, fn, image: np.ndarray) -> None:
+        # 仅三个通道，分两次直接写入同一块内存，等价于沿最后一维求最大/最小值。
+        fn(image[:, :, 0], image[:, :, 1], out=self.channel)
+        fn(self.channel, image[:, :, 2], out=self.channel)
+
+    def scores(self, cur, ref, weights, params, gate):
+        np.subtract(cur, ref, out=self.delta)
+        np.abs(self.delta, out=self.delta)
+        self._reduce(np.maximum, self.delta)
+        np.multiply(self.channel, weights, out=self.weighted)
+        if gate:
+            self._reduce(np.maximum, cur)
+            np.less(self.channel, params.min_brightness, out=self.mask)
+            self.weighted[self.mask] = 0.0
+            if params.min_whiteness > 0:
+                self._reduce(np.minimum, cur)
+                np.less(self.channel, params.min_whiteness, out=self.mask)
+                self.weighted[self.mask] = 0.0
+        return self.weighted.sum(axis=1)
+
+
 class NoteTracker:
     """状态机实现：``feed`` 逐帧喂入，便于用合成画面测试。"""
 
@@ -266,6 +298,7 @@ class NoteTracker:
         self._baseline: np.ndarray | None = None if self._preset is None else self._preset.copy()
         self.clean_baseline: np.ndarray | None = None  # 画面静止时取的基线（重试时沿用）
         self._prev: np.ndarray | None = None
+        self._buffers: _FrameBuffers | None = None
         self._stable = 0
         self._frames = 0
         self.samples: list[tuple[float, float]] = []
@@ -283,20 +316,26 @@ class NoteTracker:
     def armed(self) -> bool:
         return self._baseline is not None
 
+    @property
+    def _work(self) -> _FrameBuffers:
+        if self._buffers is None:
+            self._buffers = _FrameBuffers(*self._weights.shape, 0 if self._probe_x is None else self._probe_x.shape[1])
+        return self._buffers
+
     def _crop(self, frame: np.ndarray) -> np.ndarray:
-        crop = frame[self.y_from : self.y_to, self.x_from : self.x_to]
+        work = self._work
+        if self._prev is work.current:  # 静止检测还要和上一帧比较，不能覆盖
+            work.current, work.reference = work.reference, work.current
+        crop = work.current
+        inner = self._weights.shape[1]
+        crop[:, :inner] = frame[self.y_from : self.y_to, self.x_from : self.x_to]
         if self._probe_x is not None:
-            crop = np.concatenate([crop, frame[self._probe_y, self._probe_x]], axis=1)
-        return crop.astype(np.int16)
+            crop[:, inner:] = frame[self._probe_y, self._probe_x]
+        return crop
 
     def _row_scores(self, a: np.ndarray, b: np.ndarray, gate: bool = False) -> np.ndarray:
-        diff = np.abs(a - b).max(axis=2).astype(np.float32)
-        if gate:
-            diff[a.max(axis=2) < self.p.min_brightness] = 0.0
-            if self.p.min_whiteness > 0:
-                diff[a.min(axis=2) < self.p.min_whiteness] = 0.0
         inner = self._weights.shape[1]
-        scores = (diff[:, :inner] * self._weights).sum(axis=1)
+        scores = self._work.scores(a[:, :inner], b[:, :inner], self._weights, self.p, gate)
         if self._probe_x is not None and gate:
             scores[self._bar_rows(a[:, inner:], b[:, inner:])] = 0.0
         return scores
@@ -350,11 +389,15 @@ class NoteTracker:
                 logger.warning("画面持续变化，%.1fs 后直接开始跟踪（建议关闭 MV / 调暗背景）", self.p.arm_timeout_s)
             return None
 
-        scores = self._row_scores(crop, self._baseline.astype(np.int16), gate=True)
+        ref = self._work.reference
+        np.copyto(ref, self._baseline, casting="unsafe")  # 与原来的 astype(int16) 一样截断小数
+        scores = self._row_scores(crop, ref, gate=True)
         hit = self._drop_still(crop, t, np.flatnonzero(scores >= self.p.diff_threshold))
         if hit.size == 0:
             # 音符出现前缓慢跟随背景变化
-            self._baseline += (crop - self._baseline) * 0.05
+            delta = crop - self._baseline
+            delta *= 0.05
+            self._baseline += delta
             if self._first_seen is not None and t - self._first_seen > 0.5:
                 return self._finish(crop, t, "音符消失")
             return None
@@ -582,14 +625,19 @@ class NoteTracker:
         from .clock import now
 
         deadline = now() + self.p.timeout_s
-        while now() < deadline:
-            if stop is not None and stop.is_set():
-                raise InterruptedError("同步被中止")
-            frame, t = source.grab()
-            result = self.feed(frame, t)
-            if result is not None:
-                return result
-        raise NoFirstNote(f"{self.p.timeout_s}s 内未检测到首音符（已处理 {self._frames} 帧）")
+        try:
+            while now() < deadline:
+                if stop is not None and stop.is_set():
+                    raise InterruptedError("同步被中止")
+                frame, t = source.grab()
+                result = self.feed(frame, t)
+                if result is not None:
+                    return result
+            raise NoFirstNote(f"{self.p.timeout_s}s 内未检测到首音符（已处理 {self._frames} 帧）")
+        finally:
+            self._buffers = None  # 演奏期间只需保留重试基线和调试录像
+            if self.armed:
+                self._prev = None
 
 
 def replay_dump(path: str | Path, geometry: Geometry, params: SyncParams) -> SyncResult | None:

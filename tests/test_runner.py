@@ -257,6 +257,35 @@ def test_runner_plays_and_autotunes(tmp_path):
     assert hist[0].stalls is None
 
 
+def test_round_timing_reports_each_stage_and_ocr_deltas(tmp_path, caplog):
+    from types import SimpleNamespace
+
+    runner, nav, _ = make(tmp_path)
+    values = iter([(4, 3, 2, 1.0), (6, 7, 3, 1.25), (9, 8, 4, 1.5), (11, 12, 5, 1.75)])
+    nav.ocr = SimpleNamespace(counters=lambda: next(values))
+    with caplog.at_level("DEBUG", logger="ournotes_auto.runner"):
+        assert runner.run().plays == 2
+    lines = [r.message for r in caplog.records if r.message.startswith("本局耗时")]
+    assert len(lines) == 2
+    for line in lines:
+        assert all(phase in line for phase in ("选曲准备", "读谱", "同步及演奏", "等待和读取结算", "记录和统计", "离开结算"))
+        assert "OCR 检测 2 次/单行 4 次/复用 1 次，识别 250ms" in line
+
+
+def test_timing_cannot_mask_an_interrupted_round(tmp_path, caplog):
+    from types import SimpleNamespace
+
+    def interrupted(*args):
+        raise InterruptedError("停止任务")
+
+    runner, nav, _ = make(tmp_path)
+    nav.ensure_band_confirm = interrupted
+    nav.ocr = SimpleNamespace(counters=lambda: 1 / 0)
+    with caplog.at_level("DEBUG", logger="ournotes_auto.runner"), pytest.raises(InterruptedError, match="停止任务"):
+        runner.play_once()
+    assert "选曲准备" in caplog.text
+
+
 @pytest.mark.parametrize("commit_avail, warnings", [(sysmem.GB // 2, 1), (8 * sysmem.GB, 0)])
 def test_runner_logs_memory(tmp_path, monkeypatch, caplog, commit_avail, warnings):
     """每局记一行内存（#94）；电脑内存快用完了只提醒一次，读不到就不记，照常打。"""
@@ -1140,14 +1169,15 @@ def test_runner_marks_missing_chart_unplayable(tmp_path):
     assert src.log[-1] == ("close",)
 
 
-def test_runner_counts_chart_download_error_as_failure(tmp_path):
+@pytest.mark.parametrize("error", [ConnectionError("无法下载"), ValueError("资源文件名无效")])
+def test_runner_counts_chart_download_error_as_failure(tmp_path, error):
     runner, nav, store = make(tmp_path)
     runner.cfg.loop.max_plays = 0
     runner.cfg.loop.max_failures = 2
     runner.source = src = ApSource(songs=5)
 
     def offline(mid, diff, title=""):
-        raise ConnectionError("无法下载")
+        raise error
 
     runner.client.chart = offline
     stats = runner.run()  # 谱面站连不上：算失败，不是直接崩掉
@@ -1187,6 +1217,47 @@ def make_arena(tmp_path, nav=None, max_plays=2, **kw):
     runner.nav = nav or ArenaNav()
     runner.source = make_source(runner.cfg)
     return runner, runner.nav, store
+
+
+@pytest.mark.parametrize("band", ["current", "mygo", "rotate", "selected"])
+def test_arena_maintenance_is_a_normal_early_exit(tmp_path, band, caplog):
+    from ournotes_auto.runner import ArenaMaintenance
+
+    runner, nav, store = make_arena(tmp_path)
+    runner.cfg.loop.arena_band = band
+    runner.cfg.loop.arena_bands = "mygo,mewtype"
+    runner.source = make_source(runner.cfg)
+
+    def maintenance(*args):
+        nav.calls.append("maintenance")
+        raise ArenaMaintenance("激奏舞台维护中")
+
+    nav.ensure_band_confirm = nav.arena_select_band = maintenance
+    with caplog.at_level("INFO"):
+        stats = runner.run()
+    assert not stats.failed and not stats.maintenance and stats.reason == "激奏舞台维护"
+    assert stats.plays == stats.failures == stats.no_match == 0
+    assert "激奏舞台维护中" in stats.summary()
+    assert nav.calls == ["maintenance"] and "跳过本次激奏舞台" in caplog.text
+    assert not store.history() and not store.arena_history()
+
+
+def test_arena_maintenance_keeps_completed_round(tmp_path):
+    from ournotes_auto.runner import ArenaMaintenance
+
+    runner, nav, store = make_arena(tmp_path)
+    start = nav.start_arena
+
+    def start_until_maintenance(lb_short):
+        if runner.stats.plays:
+            raise ArenaMaintenance("激奏舞台维护中")
+        return start(lb_short)
+
+    nav.start_arena = start_until_maintenance
+    stats = runner.run()
+    assert not stats.failed and stats.reason == "激奏舞台维护"
+    assert stats.plays == 1 and stats.failures == stats.no_match == 0
+    assert len(store.history()) == len(store.arena_history()) == 1
 
 
 def test_arena_plays_and_records(tmp_path):
@@ -1252,6 +1323,19 @@ def test_arena_unknown_song_waits_out_match(tmp_path):
         raise ChartNotFound(f"{mid}_{diff}")
 
     runner.client.chart = missing
+    assert runner.run().failures == 1 and runner.session.retries == []
+    (a,) = store.arena_history()
+    assert (a.music_id, a.played) == (100008, False)
+
+
+def test_arena_invalid_chart_waits_out_match(tmp_path):
+    runner, nav, store = make_arena(tmp_path, max_plays=0)
+    runner.cfg.loop.max_failures = 1
+
+    def invalid(mid, diff, title=""):
+        raise ValueError("谱面分块格式错误")
+
+    runner.client.chart = invalid
     assert runner.run().failures == 1 and runner.session.retries == []
     (a,) = store.arena_history()
     assert (a.music_id, a.played) == (100008, False)

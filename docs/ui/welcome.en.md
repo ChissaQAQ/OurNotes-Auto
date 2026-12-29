@@ -1,3 +1,12 @@
+# What's New in v0.3.1.2
+
+- Added support for the chart server's new compression format, fixing failures to download or read some charts (#174).
+- When Arena maintenance is detected, the game returns home and the queue skips to the next task.
+- Results are read in batches. Uncertain readings are checked again one cell at a time.
+- Reduced redundant work during MuMu screen capture, first-note synchronization and stats updates.
+
+See https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.3.1.2
+
 # What's New in v0.3.1.1
 
 - Fixed tasks stopping too early when the game was slow to appear in the foreground on startup (#172).
