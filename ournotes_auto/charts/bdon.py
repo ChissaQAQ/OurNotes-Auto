@@ -4,7 +4,8 @@
 - 清单：``charts/{musicId}_{difficulty}.json``，``files["score/NNNN_0X.notes.json"]`` 指向谱面文件：
   小文件为 ``{"asset": "assets/<sha256>.json"}``，大文件按顶层键拆分为
   ``{"parts": [[key, asset, size], ...], "size": 总大小}``；
-- 资源文件名即内容的 sha256，下载后校验；
+- 2026-12 起谱面站把较大的 JSON 资源压成 ``assets/<sha256>.json.gz``（分块每项多一个压缩后大小 ``stored``），
+  文件名仍是解压后内容的 sha256：下载后解压、按解压后的内容校验，再按清单里的 ``size``（解压后大小）核对；
 - 索引条目的 ``bytes`` 是清单里各文件大小的和：谱面站重新生成过一张谱面（改了谱面、换了封面……），它就变了。
   缓存里的清单、随包附带的谱面是不是旧的都靠它看（:meth:`BdonClient._manifest_outdated`、:data:`SAME_CHART`）；
 - 封面：清单里的 ``livescene/textures/jkt_*.png``（同一首歌各难度是同一张），只用来认歌，见 :meth:`BdonClient.jacket`。
@@ -58,6 +59,7 @@ _STARTED = time.time()  # 命令行运行时没有界面，「这次打开程序
 PROXY_PASSWORD = re.compile(r"(?<=:)[^:@/]*(?=@)")  # 同 agent/server.py：代理地址 user:pass@host:port 里的密码不记
 REFUSED = (401, 403, 451)  # 网站自己回的拒绝（如 Cloudflare 按 IP、按程序标识拦下来回 403）：连得上，不是代理端口的问题
 JACKET_FILE = re.compile(r"(?:^|/)jkt_[^/]*\.png$")  # 清单里的封面，如 livescene/textures/jkt_001_100001-0785d933.png
+ASSET_FILE = re.compile(r"assets/[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9]+)+")  # 允许 .json.gz 这类多段扩展名
 JACKETS = Path(__file__).with_name("jackets")  # 随包附带的封面（{musicId}.png，已缩小），在 app 层，每次更新都带
 # 随整包附带的谱面（{musicId}_{difficulty}.json.gz，谱面文件的原样内容）和打包时的曲目列表（charts.json）。只在整包里，
 # 自动更新不带、不动它（release.BUNDLE_DIR）：安装目录里可能没有（从旧版本自动更新上来的），也可能比谱面站旧
@@ -95,7 +97,12 @@ def _validate_manifest(raw: bytes) -> None:
         if name.startswith("score/") and name.endswith(".notes.json") and not item.get("asset"):
             parts = item.get("parts")
             if not isinstance(parts, list) or not parts or not all(
-                isinstance(p, list) and len(p) == 3 and isinstance(p[0], str) and isinstance(p[1], str) and isinstance(p[2], int)
+                isinstance(p, list)
+                and 3 <= len(p) <= 4
+                and isinstance(p[0], str)
+                and isinstance(p[1], str)
+                and isinstance(p[2], int)
+                and (len(p) == 3 or isinstance(p[3], int))
                 for p in parts
             ):
                 raise ValueError("谱面分块格式错误")
@@ -175,8 +182,17 @@ class BdonClient:
             return False
 
     @staticmethod
-    def _verify(raw: bytes, asset: str) -> None:
+    def _gunzip(raw: bytes, name: str) -> bytes:
+        try:
+            return gzip.decompress(raw)
+        except (OSError, EOFError, zlib.error) as e:
+            raise ValueError(f"解压失败：{name}") from e
+
+    @classmethod
+    def _verify(cls, raw: bytes, asset: str) -> None:
         digest = asset.rsplit("/", 1)[-1].split(".")[0]
+        if asset.endswith(".gz"):
+            raw = cls._gunzip(raw, asset)  # 文件名是解压后内容的 sha256
         if len(digest) == 64 and hashlib.sha256(raw).hexdigest() != digest:
             raise ValueError(f"校验失败：{asset}")
 
@@ -187,6 +203,8 @@ class BdonClient:
             _index(raw)
         elif rel.startswith("manifests/"):
             _validate_manifest(raw)
+        elif rel.startswith("assets/") and rel.endswith(".json.gz"):
+            json.loads(self._gunzip(raw, rel))  # 压缩的分块也必须是有效的 JSON 值
         elif rel.startswith("assets/") and rel.endswith(".json"):
             json.loads(raw)  # 分块也必须是有效的 JSON 值
 
@@ -314,13 +332,14 @@ class BdonClient:
         return outdated
 
     def asset(self, name: str) -> bytes:
-        """按内容命名的资源文件（``assets/<sha256>.<扩展名>``），下载后校验，有缓存。"""
-        if not re.fullmatch(r"assets/[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+", name):
+        """按内容命名的资源文件（``assets/<sha256>.<扩展名>``，可能是 ``.json.gz``），下载后校验、解压，有缓存。"""
+        if not ASSET_FILE.fullmatch(name):
             raise ValueError("资源文件名无效")
-        return self._cached(name, self.base + name, asset=name)
+        raw = self._cached(name, self.base + name, asset=name)
+        return self._gunzip(raw, name) if name.endswith(".gz") else raw
 
     def notes_bytes(self, music_id: int, difficulty: str) -> bytes:
-        """谱面站上这张谱面的谱面文件（JSON 原样内容，有缓存）；拆成几部分的按清单拼起来。"""
+        """谱面站上这张谱面的谱面文件（JSON 原样内容，有缓存）；压缩的先解压，拆成几部分的按清单拼起来。"""
         man = self.manifest(music_id, difficulty)
         files = man.get("files", {})
         keys = sorted(k for k in files if k.startswith("score/") and k.endswith(".notes.json"))
@@ -331,7 +350,8 @@ class BdonClient:
             return self.asset(entry["asset"])
         if "parts" in entry:
             chunks = []
-            for part_key, asset, size in entry["parts"]:
+            for part in entry["parts"]:
+                part_key, asset, size = part[0], part[1], part[2]
                 raw = self.asset(asset)
                 if len(raw) != size:
                     raise ValueError(f"{asset} 大小 {len(raw)} 与清单 {size} 不符")
