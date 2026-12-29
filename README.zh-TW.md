@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="docs/ui/icon.png" alt="圖示" width="128">
+<img src="docs/ui/icon.png" alt="圖示" width="72">
 
 # OurNotes-Auto
+
+在 Windows 上用 MuMu 自動演奏《BanG Dream! Our Notes》，支援國際服與日服。
 
 [![最新版本](https://img.shields.io/github/v/release/ChissaQAQ/OurNotes-Auto)](https://github.com/ChissaQAQ/OurNotes-Auto/releases/latest)
 [![下載量](https://img.shields.io/github/downloads/ChissaQAQ/OurNotes-Auto/total)](https://github.com/ChissaQAQ/OurNotes-Auto/releases)
@@ -11,48 +13,92 @@
 
 [简体中文](README.md) | **繁體中文** | [English](README.en.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
 
+**[下載](https://github.com/ChissaQAQ/OurNotes-Auto/releases/latest) · [快速開始](#快速開始) · [使用說明](docs/zh-TW/usage.md) · [命令列](docs/zh-TW/cli.md) · [回報問題](https://github.com/ChissaQAQ/OurNotes-Auto/issues)**
+
 </div>
 
-《BanG Dream! Our Notes》（國際服 `com.bilibili.sirius.official`（Google Play 版 `com.bilibili.sirius`）、日服 `com.bushiroad.sirius`）自動演奏工具。MuMu 模擬器 + Python + [MaaFramework](https://github.com/MaaXYZ/MaaFramework)。
-
-- 從譜面站下載譜面，依判定時刻傳送觸控，目標是 FULL COMBO / ALL PERFECT
-- 追蹤第一個音符的下落軌跡，外推它到達判定線的時刻來對齊整首歌（不依賴音訊）
-- 讀取結算頁的 FAST/SLOW，自動修正時間偏移
-- 自由演出介面自動導航：選曲、開始演出、讀結算、再來一局，可無人值守連續演奏；另有掛機、AP 補完、領取日常等任務
+> [!WARNING]
+> **使用自動化工具很可能違反遊戲的服務條款，可能導致帳號遭到警告、限制或停權。後果由使用者自行承擔。**
+> 請勿用於活動排名、競技等影響其他玩家的場合，也不要拿主力帳號冒險
 
 本軟體免費開源，使用前請閱讀[使用者協議](TERMS_OF_SERVICE.md)（簡體中文）。如果你是花錢買到的，表示被轉賣了，可以要求退款並檢舉賣家。
 
-## ⚠️ 風險聲明
-
-**使用自動化工具很可能違反遊戲的服務條款，可能導致帳號遭到警告、限制或停權。後果由使用者自行承擔。**
+<details>
+<summary>⚠️ 風險聲明</summary>
 
 - 本專案僅供學習與技術研究。與 Bushiroad、Craft Egg、bilibili 及遊戲的任何營運方無關，也未獲得其授權或認可
-- 請勿用於活動排名、競技等影響其他玩家的場合，也不要拿主力帳號冒險
-- 本工具不會主動消耗付費道具（星鑽），但介面辨識可能出錯。請留意彈窗與 LB 設定（見[遊戲內設定](docs/zh-TW/usage.md#遊戲內設定)）。只有開啟「LB 不足時用道具補充」時才會使用道具裡的 LIVE BOOST飲料
-- 依「現狀」提供，不做任何擔保
+- 本工具不會主動消耗付費道具（星鑽），但介面辨識可能出錯。請留意彈窗與 LB 設定（見[遊戲內設定](docs/zh-TW/usage.md#遊戲內設定)）。只有開啟「LB 不足時用道具補充」時才會使用道具裡的 LIVE BOOST 飲料
+- 作者不保證軟體能一直正常運作或符合你的所有需求。例如，遊戲更新後，工具可能無法辨識部分按鈕。
+
+</details>
+
+## 介面預覽
+
+<p align="center">
+  <a href="docs/ui/guide/mxu-tw.png"><img src="docs/ui/guide/mxu-tw.png" alt="MXU 任務佇列" width="560"></a><br>
+  <sub>MXU 任務佇列範例，點選圖片可放大。</sub>
+</p>
+
+依譜面送出觸控，用第一個音符對齊節奏，再依結算畫面的 FAST/SLOW 調整後續演奏時機。無需錄音。
 
 ## 快速開始
 
-1. 從 [Releases](https://github.com/ChissaQAQ/OurNotes-Auto/releases/latest) 下載 `OurNotes-Auto-<版本>-win-x64-MXU.zip`，解壓縮到獨立資料夾。內含 Python。
+**執行環境**　Windows x64 · MuMu 模擬器 12 · 建議 1280 × 720，60 FPS 以上。
 
-   需要 [VC++ 2015–2022 可轉散發套件](https://aka.ms/vs/17/release/vc_redist.x64.exe) 和 WebView2（Windows 10/11 通常已內建）。
+1. **下載完整套件**　開啟 [最新版本](https://github.com/ChissaQAQ/OurNotes-Auto/releases/latest)，選擇檔名以 `-win-x64-MXU.zip` 結尾的壓縮檔，解壓縮到獨立資料夾。已內建 Python。`-app.zip` 和 `update.json` 供自動更新程式使用。
+2. **連接模擬器**　啟動 MuMu，先在遊戲裡登入一次。開啟 `mxu.exe`，閱讀初次使用說明，在連線設定裡選擇 MuMu 與對應執行個體。
+3. **檢查遊戲設定**　節奏圖示速度設為 **5.00**，關閉 MV，使用深色靜態背景。預設自動辨識伺服器，韓文介面請手動選 **한국어**。[遊戲內設定](docs/zh-TW/usage.md#遊戲內設定)
+4. **先試一局**　停在自由演出選曲畫面，選好歌曲與難度。新增「重複刷歌」，選擇目前曲目，局數設為 **1**，確認每局消耗的 LB 後再開始。
 
-   > 目前僅維護 MXU 圖形介面。原 MFAA 使用者請從舊版「統計與成就」匯出備份，在新版匯入。裝置和任務選項需要重新設定，請保留舊資料夾。
+需要 [VC++ 2015–2022 可轉散發套件](https://aka.ms/vs/17/release/vc_redist.x64.exe) 和 WebView2（Windows 10/11 通常已內建）。
 
-2. 執行 `mxu.exe`，先讀完首次開啟時的使用說明。
-3. 連線設定裡選「MuMu 模擬器」和要用的實例（第 n 個實例的 adb 位址是 `127.0.0.1:16384+32n`）。
-4. 勾選任務、設定選項後開始。遊戲停在主畫面或自由演出選曲頁即可，遊戲沒開也行：除了「關閉遊戲」「開啟統計視窗」「推播測試」，其餘任務都會先啟動它（已經開著就直接用），再等過標題畫面、登入獎勵和公告進入遊戲。
+## 任務一覽
 
-使用前確認：
+| 用途 | 在 MXU 中新增的任務 |
+|---|---|
+| 登入與切換 | [啟動遊戲](docs/zh-TW/usage.md#啟動遊戲) · [切換伺服器](docs/zh-TW/usage.md#切換伺服器) · [切換帳號](docs/zh-TW/usage.md#切換帳號) |
+| 自由演出 | [重複刷歌](docs/zh-TW/usage.md#重複刷歌) · [清體力](docs/zh-TW/usage.md#清體力) · [掛機](docs/zh-TW/usage.md#掛機) · [AP補完](docs/zh-TW/usage.md#ap補完) |
+| 限時活動 | [挑戰演出](docs/zh-TW/usage.md#挑戰演出) · [試煉演出](docs/zh-TW/usage.md#試煉演出) · [掛機（試煉演出）](docs/zh-TW/usage.md#掛機試煉演出) |
+| 多人對戰 | [激奏演出](docs/zh-TW/usage.md#激奏演出) · [激奏舞台](docs/zh-TW/usage.md#激奏舞台) · [掛機（激奏舞台）](docs/zh-TW/usage.md#掛機激奏舞台) |
+| 每日獎勵 | [領取日常](docs/zh-TW/usage.md#領取日常) · [看廣告](docs/zh-TW/usage.md#看廣告) |
+| 工具與結束 | [關閉遊戲](docs/zh-TW/usage.md#關閉遊戲) · [開啟統計視窗](docs/zh-TW/usage.md#開啟統計視窗) · [推播測試](docs/zh-TW/usage.md#推播測試) |
 
-- MuMu 模擬器 12，解析度 **1280×720**，幀率不低於 60
-- 國際服，遊戲語言為简体中文、繁體中文、English 或 한국어（한국어要在任務設定裡把「遊戲語言」選成 한국어）；或日服（「遊戲語言」支援自動辨識，用戶端要從 Google Play 安裝）
-- 遊戲內「節奏圖示速度」**5.00**（開了「隨機 GREAT」時務必保持，其他流速會讓按鍵整體偏移、GREAT 變 GOOD）；MV / 背景關閉，或換成較暗、不會動的背景；特效、演出等級建議調低
-- 能連網：套件裡帶著發版時的全部譜面，之後新出的歌在執行時從譜面站 `assets.bdon.moe` 下載
+**常用佇列**　清體力 → 領取日常 → 關閉遊戲。先完成演奏目標，再領取獎勵。不限局數的掛機任務請放在最後。
 
-任務：啟動遊戲、切換帳號（國際服 B 站登入紀錄裡的帳號，不用密碼）、重複刷歌、清體力、掛機（LB 用完後等回復接著打）、AP補完、挑戰演出（活動期間）、激奏舞台（多人對局，可指定樂團或輪流打每個樂團，每局的名次和段位分都有紀錄）、掛機（激奏舞台）、領取日常、看廣告（觀看 CM 轉蛋、回復 LIVE BOOST、錄音室練習 SKIP，要遊戲裡放得出廣告；只等廣告播完再按返回鍵關掉，不點廣告裡的東西）、關閉遊戲（只關遊戲，不關模擬器）、開啟統計視窗（累計執行時長、演奏數據和成就；換套件前在視窗裡匯出紀錄，在新的套件裡匯入）、推播測試（檢查「推播到手機」的設定：打歌完成、出錯和掛機遇到伺服器維護時推播到手機，支援 ntfy、Server醬、Bark、webhook）。各任務和選項的細節見[使用說明](docs/zh-TW/usage.md)，命令列用法見[命令列](docs/zh-TW/cli.md)。
+預設會自動啟動遊戲，不必在每個演奏與日常任務前新增「啟動遊戲」。若兩服都已安裝，建議在每組任務前新增「切換伺服器」。 [查看所有任務與選項](docs/zh-TW/usage.md#任務)
+
+## 版本更新與移轉
+
+預設在任務開始時檢查更新。到 MXU 的「設定 → 更新 → 版本狀態」查看進度。
+
+- **熱更新**　閒置時替換檔案，下個任務生效，無需重新啟動 MXU。
+- **需要重新啟動**　任務或介面選項有變動，重新啟動 MXU 後生效。
+- **完整更新**　執行環境變動時下載完整套件。手動換版前請先在「統計與成就」匯出備份，保留舊資料夾。[備份與還原](docs/zh-TW/usage.md#備份與還原)
+
+從 v0.2.x 升至 v0.3.x 需要完整套件。原 MFAA 使用者請改用 MXU，匯入紀錄後重新設定裝置與任務。
+
+## 常見問題
+
+| 遇到的問題 | 先檢查這裡 |
+|---|---|
+| 找不到模擬器 | 確認執行個體已啟動，再核對連線設定的[執行個體與 ADB 連接埠](docs/zh-TW/usage.md#連接模擬器)。 |
+| 選錯伺服器或無法辨識按鈕 | 確認[遊戲語言與伺服器](docs/zh-TW/usage.md#環境需求)。兩服都已安裝時，先開啟目標伺服器或加入「切換伺服器」。 |
+| 缺少譜面或封面 | 完整套件只內建部分曲目。缺少的內容會從 `assets.bdon.moe` 下載，請檢查網路或代理設定。[下載說明](docs/zh-TW/usage.md#譜面與網路) |
+| 掉幀、經常斷連 | 先關閉 MV、降低演出特效，確認幀率穩定，再看[時間偏移](docs/zh-TW/usage.md#時間偏移與自動修正)。 |
+| 自動更新失敗 | 查看 `data/update.log`，保留備份。遇到「拒絕存取」時先看[更新疑難排解](docs/zh-TW/usage.md#更新與疑難排解)。 |
 
 ## 實測效果與已知限制
+
+- **模擬器幀率**　若連續出現 MISS，請先檢查幀率與背景特效。掉幀或觸控延遲會影響同步。
+- 暫不支援協力演出。挑戰演出與試煉演出只在對應活動期間開放。
+- 優先比對封面，必要時參考曲名與等級。資訊衝突時會放棄本次辨識。
+- 首音符非常早的曲目（第一個音符在轉場結束前就已進入畫面）可能同步失敗，這時暫停重試本局
+- 目前主要在 MuMu + 國際服、調低特效與演出等級的設定下驗證；日服只驗證過自由演出、AP補完和領取日常
+
+<details>
+<summary>展開歷史實測資料</summary>
+
+**歷史紀錄 · 2026 年 10 月 4–8 日**　[提交紀錄](https://github.com/ChissaQAQ/OurNotes-Auto/commit/d609c5baba243a8868e21bb517665abe247b3f40) 時的專案版本為 v0.1.4。結果僅供參考，版本與裝置不同，表現也會不同。
 
 實測（MuMu 6.6.4、Android 15 實例 4 核心 6GB 60 幀，不開擬人化）。EXPERT 按每局測到的遊戲幀率分開統計：
 
@@ -64,13 +110,7 @@
 
 流暢時打過的 48 張 EXPERT 譜面都打出過 ALL PERFECT，沒 AP 的局平均只差 1~2 個判定，多是偶爾一個 MISS。EASY、NORMAL、HARD 另有 154 局，ALL PERFECT 150 局（97%），FULL COMBO 152 局。
 
-已知限制：
-
-- 模擬器卡頓（掉幀、觸控延遲抖動）時，複雜的歌可能掉幾個 PERFECT 甚至斷連。同步和觸控都靠模擬器準時出幀、準時收到觸控，卡一下就會偏，所以幀率低時 AP 率會明顯下降（見上表）。關掉其他佔用 CPU 的程式、給模擬器分配足夠的 CPU 和記憶體、調低遊戲的特效和演出等級會好很多
-- 支援自由演出、活動期間的挑戰演出和試煉演出，以及激奏舞台。暫不支援協力演出等其他模式。
-- 曲名 OCR 偶爾出錯，辨識失敗時本局放棄，換下一首
-- 首音符非常早的曲目（第一個音符在轉場結束前就已進入畫面）可能同步失敗，這時暫停重試本局
-- 目前主要在 MuMu + 國際服、調低特效與演出等級的設定下驗證；日服只驗證過自由演出、AP補完和領取日常
+</details>
 
 ## 回報問題
 

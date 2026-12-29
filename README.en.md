@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="docs/ui/icon.png" alt="Icon" width="128">
+<img src="docs/ui/icon.png" alt="Icon" width="72">
 
 # OurNotes-Auto
+
+Automate BanG Dream! Our Notes on Windows with MuMu. Supports the international and Japanese servers.
 
 [![Latest Release](https://img.shields.io/github/v/release/ChissaQAQ/OurNotes-Auto)](https://github.com/ChissaQAQ/OurNotes-Auto/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/ChissaQAQ/OurNotes-Auto/total)](https://github.com/ChissaQAQ/OurNotes-Auto/releases)
@@ -11,48 +13,92 @@
 
 [简体中文](README.md) | [繁體中文](README.zh-TW.md) | **English** | [日本語](README.ja.md) | [한국어](README.ko.md)
 
+**[Download](https://github.com/ChissaQAQ/OurNotes-Auto/releases/latest) · [Quick Start](#quick-start) · [User guide](docs/en/usage.md) · [Command line](docs/en/cli.md) · [Report an issue](https://github.com/ChissaQAQ/OurNotes-Auto/issues)**
+
 </div>
 
-An auto-play tool for *BanG Dream! Our Notes* (International server `com.bilibili.sirius.official` (Google Play version `com.bilibili.sirius`), Japanese server `com.bushiroad.sirius`). MuMu Emulator + Python + [MaaFramework](https://github.com/MaaXYZ/MaaFramework).
-
-- Downloads charts from a chart site and sends touches at the judgment times, aiming for FULL COMBO / ALL PERFECT
-- Tracks the falling path of the first note and extrapolates when it reaches the judgment line to align the whole song (no audio needed)
-- Reads FAST/SLOW from the result screen and automatically corrects the timing offset
-- Automatic navigation in Free LIVE: selects songs, starts the LIVE, reads the results and plays again, for unattended continuous play; there are also tasks such as AFK Farming, AP Completion and Claim Dailies
+> [!WARNING]
+> **Using automation tools very likely violates the game's terms of service and may get your account warned, restricted or banned. You bear all consequences yourself.**
+> Do not use it where it affects other players, such as event rankings or competitive play, and don't risk your main account
 
 This software is free and open source; please read the [Terms of Service](TERMS_OF_SERVICE.md) (Chinese) before use. If you paid for it, it was resold to you: you can ask for a refund and report the seller.
 
-## ⚠️ Risk Disclaimer
-
-**Using automation tools very likely violates the game's terms of service and may get your account warned, restricted or banned. You bear all consequences yourself.**
+<details>
+<summary>⚠️ Risk Disclaimer</summary>
 
 - This project is for learning and technical research only. It is not affiliated with Bushiroad, Craft Egg, bilibili or any operator of the game, nor authorized or endorsed by them
-- Do not use it where it affects other players, such as event rankings or competitive play, and don't risk your main account
 - This tool won't deliberately spend paid items (Stars), but screen recognition can make mistakes. Keep an eye on popups and LB settings (see [In-Game Settings](docs/en/usage.md#in-game-settings)). Boost Drinks from Items are used only when "Refill LB with Items When Low" is on
-- Provided "as is", without any warranty
+- The author cannot guarantee that the software will always work or meet all your needs. For example, the tool may fail to recognize some buttons after a game update.
+
+</details>
+
+## Interface preview
+
+<p align="center">
+  <a href="docs/ui/guide/mxu-en.png"><img src="docs/ui/guide/mxu-en.png" alt="MXU task queue" width="560"></a><br>
+  <sub>Example MXU task queue. Click the image to enlarge it.</sub>
+</p>
+
+The player follows the chart, syncs to the first visible note and uses FAST/SLOW counts to adjust timing for later plays. No audio capture is needed.
 
 ## Quick Start
 
-1. Download `OurNotes-Auto-<version>-win-x64-MXU.zip` from [Releases](https://github.com/ChissaQAQ/OurNotes-Auto/releases/latest) and extract it into a separate folder. Python is included.
+**Requirements**　Windows x64 and MuMu Player 12. Use 1280 × 720 at 60 FPS or higher.
 
-   MXU requires [VC++ 2015–2022 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) and WebView2 (usually preinstalled on Windows 10/11).
+1. **Download the full package.** In the [latest release](https://github.com/ChissaQAQ/OurNotes-Auto/releases/latest), choose the file ending in `-win-x64-MXU.zip` and extract it to its own folder. Python is included. The updater uses `-app.zip` and `update.json`.
+2. **Connect MuMu.** Start the emulator and sign in to the game once. Open `mxu.exe`, read the welcome page, then select MuMu and your instance in the connection settings.
+3. **Set up the game.** Set note speed to **5.00**, turn off music videos and use a dark, still background. Server detection is automatic. For Korean, select **한국어** manually. [Game settings](docs/en/usage.md#in-game-settings)
+4. **Try one round.** Leave the game on the Free LIVE song list. Add **Repeat Play**, select the current song, set the difficulty and limit the run to **1** round. Check the LB cost before starting.
 
-   > MXU is the only maintained GUI. If you used MFAA, export a backup from Statistics & Achievements in the old version and import it in MXU. Keep your old folder and set up your device and tasks again.
+MXU requires [VC++ 2015–2022 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) and WebView2 (usually preinstalled on Windows 10/11).
 
-2. Run `mxu.exe`, and read through the instructions shown on first launch.
-3. In the connection settings, choose "MuMu Emulator" and the instance to use (the adb address of instance n is `127.0.0.1:16384+32n`).
-4. Check the tasks, set the options and start. The game just needs to be on the Home screen or the Free LIVE Select Song screen, and it doesn't even need to be running: every task except "Quit Game", "Open Stats Window" and "Test Notification" starts it first (if it is already running, that instance is used), then waits through the title screen, login bonus and notices to get into the game.
+## Tasks
 
-Before use, make sure of the following:
+| Goal | Tasks to add in MXU |
+|---|---|
+| Game and accounts | [Start Game](docs/en/usage.md#start-game) · [Switch Server](docs/en/usage.md#switch-server) · [Switch Account](docs/en/usage.md#switch-account) |
+| Free LIVE | [Repeat Play](docs/en/usage.md#repeat-play) · [Use Up LB](docs/en/usage.md#use-up-lb) · [AFK Farming](docs/en/usage.md#afk-farming) · [AP Completion](docs/en/usage.md#ap-completion) |
+| Events | [Challenge LIVE](docs/en/usage.md#challenge-live) · [Trial LIVE](docs/en/usage.md#trial-live) · [AFK Farming (Trial LIVE)](docs/en/usage.md#afk-farming-trial-live) |
+| Multiplayer | [Gekiso Live](docs/en/usage.md#gekiso-live) · [Arena](docs/en/usage.md#arena) · [AFK Farming (Arena)](docs/en/usage.md#afk-farming-arena) |
+| Daily rewards | [Claim Dailies](docs/en/usage.md#claim-dailies) · [Watch Ads](docs/en/usage.md#watch-ads) |
+| Tools and exit | [Quit Game](docs/en/usage.md#quit-game) · [Open Stats Window](docs/en/usage.md#open-stats-window) · [Test Notification](docs/en/usage.md#test-notification) |
 
-- MuMu Emulator 12, resolution **1280×720**, frame rate at least 60
-- International server, with the game language set to 简体中文, 繁體中文, English or 한국어 (for 한국어, set "Game Language" to 한국어 in the task settings); or the Japanese server (auto-detection is supported, and the client must be installed from Google Play)
-- In-game "Notes Speed" at **5.00** (be sure to keep it when "Random GREAT" is on; other speeds shift all presses and turn GREATs into GOODs); MV / background off, or switched to a dark, static background; turning down effect and performance levels is recommended
-- Internet access: the package ships with every chart available at release time; songs added later are downloaded at runtime from the chart site `assets.bdon.moe`
+**Example queue**　Use Up LB → Claim Dailies → Quit Game. This lets you finish play objectives before collecting rewards. Put unlimited farming tasks last.
 
-Tasks: Start Game, Switch Account (accounts in the International server's bilibili login history, no password needed), Repeat Play, Use Up LB, AFK Farming (waits for LB to recover after running out, then keeps playing), AP Completion, Challenge LIVE (during events), Arena (multiplayer matches; pick a band or take turns with each band, and each round's placement and rank points are recorded), AFK Farming (Arena), Claim Dailies, Watch Ads (the CM gacha, LIVE BOOST recovery and the Studio Practice SKIP; the game must be able to show ads, and the tool only waits for an ad to finish and closes it with the Back key, never tapping inside it), Quit Game (closes the game only, not the emulator), Open Stats Window (total run time, play stats and achievements; export your records from its window before switching packages and import them in the new one), Test Notification (checks the "Push Notifications" setting, which sends a message to your phone when playing finishes, on errors and when AFK Farming runs into server maintenance; ntfy, ServerChan, Bark and webhook are supported). For details on each task and option, see the [Usage Guide](docs/en/usage.md); for command-line usage, see [Command Line](docs/en/cli.md).
+Play and daily tasks start the game automatically. If both clients are installed, add **Switch Server** before each group of tasks. [All tasks and options](docs/en/usage.md#tasks)
+
+## Updates and migration
+
+MXU checks for updates when a task starts. See **Settings → Updates** for the current version and progress.
+
+- **Hot update**　Files are replaced when idle. The next task uses the new version without restarting MXU.
+- **Restart required**　Changes to tasks or UI options take effect after MXU restarts.
+- **Full update**　Runtime changes require the full package. Before switching folders manually, export your records from Stats & Achievements and keep the old folder. [Backup and restore](docs/en/usage.md#backup--restore)
+
+Upgrading from v0.2.x to v0.3.x requires the full package. If you used MFAA, switch to MXU, import your records and configure the device and tasks again.
+
+## Troubleshooting
+
+| Problem | What to check |
+|---|---|
+| MuMu not found | Start the instance and check its [ADB port in MXU](docs/en/usage.md#connecting-the-emulator). |
+| Wrong server or missing buttons | Check the [game language and server](docs/en/usage.md#requirements). If both clients are installed, open the one you want first or add **Switch Server**. |
+| Missing chart or cover | The full package includes a selection of songs. Missing files come from `assets.bdon.moe`. [Check connectivity and proxy settings](docs/en/usage.md#charts-and-network). |
+| Low FPS or broken combos | Turn off videos and lower effects. Once FPS is stable, check [timing offsets](docs/en/usage.md#timing-offset-and-auto-correction). |
+| Update failed | Keep your backup and inspect `data/update.log`. See [update troubleshooting](docs/en/usage.md#updates-and-troubleshooting) for access errors. |
 
 ## Measured Results and Known Limitations
+
+- **Frame rate**　If you see repeated misses, check frame rate and visual effects. Dropped frames and touch latency affect synchronization.
+- Co-op LIVE is unsupported. Challenge and Trial LIVE are available only during their respective events.
+- Song recognition prioritizes the cover, then checks the title and level. Conflicting matches can stop recognition for that round.
+- Songs whose first note comes very early (already on screen before the transition ends) may fail to sync; in that case the round is paused and retried
+- So far mainly verified with MuMu + International server, with effect and performance levels turned down; on the Japanese server only Free LIVE, AP Completion and Claim Dailies have been verified
+
+<details>
+<summary>View historical results</summary>
+
+**Historical results · October 4–8, 2026.** The project was at v0.1.4 when [these results were added](https://github.com/ChissaQAQ/OurNotes-Auto/commit/d609c5baba243a8868e21bb517665abe247b3f40). Performance varies by device and version.
 
 Measured on MuMu 6.6.4 with an Android 15 instance (4 cores, 6GB, 60 fps), humanization off. EXPERT rounds are grouped by the game frame rate measured in each round:
 
@@ -64,13 +110,7 @@ Measured on MuMu 6.6.4 with an Android 15 instance (4 cores, 6GB, 60 fps), human
 
 All 48 EXPERT charts played while running smoothly have been ALL PERFECT at least once; the non-AP rounds missed only 1–2 judgments on average, usually a single MISS. EASY, NORMAL and HARD add another 154 rounds: 150 ALL PERFECT (97%) and 152 FULL COMBO.
 
-Known limitations:
-
-- When the emulator stutters (dropped frames, jittery touch latency), complex songs may lose a few PERFECTs or even break the combo. Both sync and touch rely on the emulator producing frames and receiving touches on time, so any hiccup causes drift, and the AP rate drops noticeably at low frame rates (see the table above). Closing other CPU-hungry programs, giving the emulator enough CPU and memory, and lowering the game's effect and performance levels helps a lot
-- Supports Free LIVE, Challenge LIVE and Trial LIVE during their respective events, and Arena. Co-op LIVE remains unsupported.
-- Song title OCR occasionally fails; when recognition fails, that round is abandoned and the next song is tried
-- Songs whose first note comes very early (already on screen before the transition ends) may fail to sync; in that case the round is paused and retried
-- So far mainly verified with MuMu + International server, with effect and performance levels turned down; on the Japanese server only Free LIVE, AP Completion and Claim Dailies have been verified
+</details>
 
 ## Reporting Issues
 

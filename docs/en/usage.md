@@ -2,67 +2,250 @@
 
 Detailed notes beyond the [README](../../README.en.md): task details, in-game settings, auto-correction, humanization, handling of unexpected situations, runtime files and how it works. For command-line usage, see [Command Line](cli.md).
 
+[Requirements](#requirements) · [Connecting the Emulator](#connecting-the-emulator) · [Tasks](#tasks) · [In-Game Settings](#in-game-settings) · [Updates and troubleshooting](#updates-and-troubleshooting) · [Backup & Restore](#backup--restore) · [Unexpected Situations](#unexpected-situations)
+
 ## Requirements
 
 - Windows, MuMu Emulator 12 (this project is tested on MuMu 6.6.x with an Android 15 instance)
 - Emulator resolution **1280×720** (other 16:9 resolutions are scaled proportionally but not thoroughly tested; non-16:9 resolutions are rejected at startup), frame rate at least 60 (sync parameters are tuned for 60 fps screenshots)
+- MXU requires [VC++ 2015–2022 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) and WebView2 (usually preinstalled on Windows 10/11).
+- The full package includes Python, MaaFramework and the base OCR models. [Third-party licenses](../../THIRD_PARTY_NOTICES.md)
+- Running from source: Python ≥ 3.11, see [Command Line](cli.md)
+
 - Game: International server (package name `com.bilibili.sirius.official`; the Google Play version is `com.bilibili.sirius` and is detected automatically), with the game language set to 简体中文, 繁體中文, English or 한국어; or the Japanese server (package name `com.bushiroad.sirius`). Navigation relies on OCR of on-screen text, so buttons on other servers can't be recognized. For 한국어, set "Game Language" to 한국어: the Korean text recognition model (about 10 MB) is downloaded automatically on the first run and additionally loaded every time after that (both models recognize together, so each recognition is a bit slower); if 한국어 isn't selected, it's neither downloaded nor loaded
 - Game Language defaults to Auto-detect. Saved manual choices are preserved. The game in front takes priority, followed by the only installed or running client. If both are possible, the last client used on this emulator wins. If there is no history, open the desired game or add Switch Server.
-- Japanese server: set "Game Language" to "日本語 (Japanese server)", and Start Game and the other tasks operate the Japanese client (no extra recognition model is downloaded). The Japanese client must be installed from Google Play; an APK installed directly won't open. Switch Account only works on the International server. T.G.W CARD and the shop need a one-time age verification done by yourself in the game; until then, Claim Dailies skips T.G.W CARD. On the Japanese server only Free LIVE, AP Completion and Claim Dailies have been verified; Challenge LIVE and Arena haven't been tried there yet
+- Install the Japanese client from Google Play. If detection picks the wrong server, select Japanese manually. No extra OCR model is needed. Account switching is limited to the international server. Complete the in-game age check before claiming T.G.W CARD rewards. Free LIVE, AP Completion and Claim Dailies have been tested on the Japanese server.
 - For in-game settings, see [In-Game Settings](#in-game-settings)
-- Access to the chart site `assets.bdon.moe` (charts and jackets that aren't in the package are downloaded from it: a freshly downloaded package comes with every chart and song-recognition jacket available at release time, so those songs can be played even when the site is unreachable; an installation that auto-updated from an older version only gets the jackets and keeps downloading charts as they're played; update checks and auto update additionally access `github.com`, which can be turned off). If your browser can open it but downloads keep failing here (the log says "download failed … forcibly closed by the remote host"), enter the HTTP port of your proxy software in the global option "Network Proxy" (e.g. `127.0.0.1:7890`); on the command line set the `HTTPS_PROXY` environment variable
-- Release package: MXU needs the [VC++ 2015–2022 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) (required by MaaFramework) and WebView2 (usually preinstalled on Windows 10/11). The package bundles the Python runtime, MaaFramework and the OCR model; charts are downloaded from the chart site at runtime. For the licenses of each component, see [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)
-- Running from source: Python ≥ 3.11, see [Command Line](cli.md)
+
+### Charts and network
+
+The full package includes some charts and covers. The app fetches missing or outdated files from `assets.bdon.moe` as needed. Hot updates do not refresh the entire chart library. App updates use `github.com`.
+
+- If downloads keep failing, enter the HTTP address of your local proxy under **Network Proxy**, for example `127.0.0.1:7890`. For the CLI, set `HTTPS_PROXY`.
+- For “资源文件名无效” or “下载内容无效” in a cover manifest, update to v0.3.1.2 or later for gzip support in both single and split charts. If HTTP 404 persists, report the song, difficulty and time with a sanitized log.
 
 ## Connecting the Emulator
 
-In the connection settings, choose "MuMu Emulator", then choose the emulator instance to use. The adb address of MuMu 12 instance n is `127.0.0.1:16384+32n`; for example, instance 0 is 16384 and instance 1 is 16416. Screenshots and touches go through MuMu's interface, and the install directory is derived from the adb path, so only MuMu 12 is supported for now.
+Select MuMu and your instance in the MXU connection settings. The default ADB port is `16384 + 32 × instance number`. Instance 0 uses `127.0.0.1:16384` and instance 1 uses `127.0.0.1:16416`. Screen capture requires MuMu 12. Touch input defaults to minitouch.
 
 ## Tasks
 
 The game just needs to be on the Home screen or the Free LIVE Select Song screen; it doesn't even need to be running, since every task except Quit Game, Open Stats Window and Test Notification starts it first (or reuses it if it's already open) and then waits through the title screen, login bonuses and News.
 
-| Task | What it does |
+**Example queue**　Use Up LB → Claim Dailies → Quit Game. This lets you finish play objectives before collecting rewards. Put unlimited farming tasks last.
+
+| Goal | Tasks to add in MXU |
 |---|---|
-| Start Game | Launches the game if it isn't running, taps through the title screen, login bonuses and News, and enters the Home screen. Every task except Quit Game, Open Stats Window and Test Notification does this first, so it doesn't need to be checked separately |
-| Switch Server | Opens the selected client for subsequent tasks in this run until the next switch. A failed switch skips game tasks until a switch succeeds. For example, Switch Server (International) → Claim Dailies → Switch Server (Japan) → Use Up LB. No separate Start Game task is needed. |
-| Switch Account | International server only. Logs out of the current bilibili account, logs in to the specified account from the game's login history (no password needed), then enters the Home screen; if already in the game, restarts the game first to get back to the title screen. Enter the account name as shown in the login history; part of it is fine, but it must match only one account. Can only switch to accounts in the login history; log in to a new account manually in the game once first. To rotate between multiple accounts, order the task list as "Switch Account (A) → other tasks → Switch Account (B) → other tasks". Never taps the account deletion option in Account Center or the ⓧ on the right of each login history row. Play records and Stats & Achievements don't distinguish between accounts yet |
-| Repeat Play | Plays continuously in Free LIVE, with a choice of song selection (Current Song / Random / Non-AP Songs First / Song List), difficulty, number of rounds and LB per round. With difficulty set to "Highest Difficulty First", "Non-AP Songs First" fills EXPERT through EASY in order, then picks EXPERT songs at random when all are done; other song selection modes play EXPERT |
-| Use Up LB | Plays continuously until LIVE BOOST runs out (checks the count held before each round and stops at 0), without using Stars. Leveling up refills LB, so there may be more rounds than expected |
-| AFK Farming | Like Use Up LB, plays until LB runs out, then waits on the Formation screen, following the recovery countdown at the top right until LB recovers to the per-round cost, then continues (LB normally recovers 1 every 30 minutes; at a cost of 3, that's about one round every 90 minutes. It recovers faster at higher T.G.W CARD ranks; the wait follows the in-game countdown, so there's nothing to set). With LB per round set to 0 it doesn't wait for LB: checks the count held before each round, uses 1 if there is LB, otherwise continues at 0, and uses LB again once some recovers, playing nonstop. Runs until stopped manually or the round limit is reached; if the date changes while waiting, it logs in again, and during server maintenance it checks every 10 minutes and resumes AFK farming once the server is back. Option "Scheduled Claim" (on by default, every 4 hours): claims Studio Practice once at the start, then every set number of hours (1–12) returns to the Home screen between rounds or while waiting for LB to claim again, then comes back and continues AFK farming (Studio Practice accumulates for up to 12 hours; beyond that, efficiency drops to 30%); if a claim fails, it tries again 30 minutes later. Option "Claim Dailies Each Day" (on by default, 22:30): each day at the set time (the PC's local time), likewise returns to the Home screen to claim Missions, Mission Pass, Limited-Time Missions, Beginner Missions, T.G.W CARD, the free gacha pull and the Gift Box; if not everything was claimed, tries again 10 minutes later (up to 3 times a day). "Claim Dailies" in the task list only runs once before AFK farming; after crossing into a new day, this option takes care of it. The game's date changes at 3:00 every day; after AFK farming past 3:00, the new day's rewards are claimed at the set time. Option "Rerun Earlier Tasks Each Day" (off by default): 5 minutes after the game's daily date change (3:05 Beijing time, 4:05 Japan time), pauses AFK farming between rounds or while waiting for LB, runs the tasks that ran before AFK farming this time (e.g. Start Game, Claim Dailies, Use Up LB) again in the same order with the same options, moving on to the next one if a task fails, then continues AFK farming; AFK farming tasks (including ones with a round limit), Open Stats Window and Test Notification are not rerun, and Rounds must be 0 (unlimited). With multiple accounts, put "Switch Account" before each account's tasks, otherwise they are rerun on the account that is AFK farming. Doesn't use Stars. It never ends by itself, so put it last in the task list |
-| AP Completion | Plays the songs in the selected difficulties (EXPERT / HARD / NORMAL / EASY) that aren't ALL PERFECT yet until they are AP. Temporarily switches the Select Song screen to the "All" category and filters by "NO ALL PERFECT", restoring them after finishing normally. A song that still isn't AP after "Max Attempts per Song" is not played again this run; if none of those attempts finished (sync failure, life reaching 0), the chart is remembered and neither AP Completion nor "Non-AP Songs First" plays it for 3 days (most likely the chart no longer matches after a game update; it is retried later) |
-| Challenge LIVE | Only open during some events (ends with an error otherwise). Enters "CHALLENGE LIVE" from the LIVE top page and plays continuously, spending Challenge Pts (CP) instead of LB each round, until CP isn't enough for another round. When the amount held is below the chosen cost the game won't let OK be tapped (it shows "Not enough Challenge Pts."), so the dialog is cancelled and the task stops instead of tapping OK until it times out. The option "Challenge Pts per Round" defaults to 200 (×1, the cheapest, allowing the most rounds); 400 / 800 / 1600 (rewards ×2 / ×4 / ×8) or keeping the in-game setting are also available; with "Auto (by CP held)" each round picks the largest cost the Challenge Pts held can cover (1600 first, then 800, 400, 200) and plays until even 200 isn't covered; before the first round, it selects the cost in the CP settings and verifies the radio button before tapping OK. The song selection "Rotate Through Songs" (default) switches to the next song in the list each round, going back to the first after the last; "Non-AP Songs First" checks song by song before each round whether the selected difficulty is ALL PERFECT and plays non-AP songs first (up to 3 plays per song), then rotates once all are AP (with difficulty set to "Highest Difficulty First", fills EXPERT → HARD → NORMAL → EASY in order); it can also keep playing the currently selected song. Never taps "SKIP" on the Formation screen |
-| Arena | Enters 「激奏舞台」 (Arena) from the LIVE top page and plays multiplayer matches continuously: taps "LIVE START" to match, the roulette picks the song once everyone has joined, it picks the difficulty set in the "Difficulty" option on the difficulty selection screen, taps Ready and plays; after the results it's back on the Arena top page for the next match. There's no song selection and no skipping; multiplayer doesn't need AP, so each round deliberately hits at least 1% GREAT and timing drift is at least ±16ms, so JUSTs don't far outnumber a human player's (more if Humanize is set higher). Option "Difficulty": EXPERT (default), HARD, NORMAL or EASY; lower difficulties score lower, so placements and rank points may drop (#134). Option "Band": don't switch (default, keeps the band selected in the game), a specific band (switched to with the ▶▶ to the right of the band logo on the top page before each round), or "Take Turns with Each Band": starting from the currently selected band, moves on to the next band after "Rounds per Band" rounds, starting over after all five. LB per round and "Refill LB with Items When Low" work as in Repeat Play, through 「消耗LB」 (Settings) on the Arena top page. There's no pause button during play, so a failed sync can't be retried; the round just plays out. When the song can't be recognized or the chart site has no chart for it, that round isn't played: it waits for the match to end and counts as a failure. Each round's band, placement, rank point change, rank points after the change and judgment counts are recorded in `data/arena.jsonl`; rounds that were played also go into the play records and Stats & Achievements like other tasks |
-| AFK Farming (Arena) | Like AFK Farming, but plays Arena (same play style and options as above): when LB runs out it waits on the Arena top page until LB recovers to the per-round cost, then continues; with LB per round set to 0 it doesn't wait and plays nonstop. Scheduled Claim, Claim Dailies Each Day, Rerun Earlier Tasks Each Day, date changes and server maintenance are handled as in AFK Farming. It never ends by itself, so put it last in the task list |
-| Claim Dailies | Claims the rewards of Studio Practice (claim), Missions, Pass Missions and the normal PASS tier (one by one when there are several passes), Limited-Time Missions, Beginner Missions, T.G.W CARD, the free gacha pull and the Gift Box in turn; each can be turned off individually. Only taps a lit "Claim All" and OK on reward popups; for T.G.W CARD, it claims the daily points, the daily reward and items priced "Free" in the Shop's Catalog Shop, never those that cost Stars; the free gacha pull (on by default) only runs when the gacha entry on the Home screen shows the free badge, only taps the button labeled free / 1 pull and OK on a confirmation that says 0 Stars, skips the animation with SKIP (when the animation stops on an unrecognized screen with no buttons (the showcase of a newly pulled member) it taps the upper part of the screen once after a few seconds) and then only taps the button back to the gacha top (never "Pull again", paid pulls or ads); the result screenshot is saved in `data/recruit/` and shown in the MXU log, and Stars are checked before and after (only tested with the Simplified Chinese game language so far); it doesn't tap unrecognized popups and stops with an error. Daily missions are only complete after playing songs, so put it after the play tasks. Optional "Read Stories (Skip)" (off by default): skips through unread Band Story, Another Story and Bond Story episodes one by one, unlocking songs and claiming the rewards for finishing them; each episode downloads data the first time (Without Voice; about 30MB for Band Story). Optional "Event Stories (Skip)" (off by default): during a limited-time event, enters the event page via the LIVE top page → "EVENT" (when there are several events and an event selection dialog appears first, taps the ongoing one) and skips through the unread Event Story and Another Story episodes under "Event Story" one by one; this item is skipped when there is no limited-time event |
-| Watch Ads | Watches the in-game ads for the daily rewards; each item can be turned off individually: the CM gacha (3 a day, one pull each), LIVE BOOST recovery (twice a day, 10 LB each, can go over the cap) and the Studio Practice SKIP (once a day, an instant 360 minutes of practice rewards, shared by all bands). It follows the remaining count shown in the game and doesn't watch when it says 0 or the button is greyed out. The game has to be able to show ads: the Google Play version, on an emulator and network that Google is willing to serve ads to. When Google has no ad to serve, the game says the ad could not be loaded (the daily count is not used up): that item is set aside, the rest carries on, and it is tried again 1 and 2 minutes after the others are done. If it still fails, the item is reported as an error and a later AFK Farming run on the same day retries it after a while (30 minutes, then 1, 2 and 4 hours). While an ad plays, the tool only waits for it to finish (about 30 seconds to 1 minute each) and closes it with the Back key once the reward is granted; it never taps anything inside the ad, and a store page opened by the ad is closed with Back as well. If Back is pressed before the reward is granted and the ad asks whether to close it, the tool taps "Resume" and keeps waiting; if an ad still hasn't ended after 4 minutes, it gives up that reward and closes the ad (restarting the game if it can't be closed). For the CM gacha it only taps the button that says the pull is free for watching an ad and OK on a confirmation that says an ad will be watched and no Stars will be used, then only the button back to the gacha top (when the animation stops on an unrecognized screen with no buttons (the showcase of a newly pulled member) it taps the upper part of the screen once after a few seconds); Stars are checked before and after, and the result screenshot is saved in `data/recruit/` and kept in the "招募记录" (gacha history) tab of the stats window. For LIVE BOOST it only taps "Watch" on the ad tab and never touches the item or Star tabs. The Studio Practice SKIP is used on the band chosen in "Use It On" (by default the band with the highest Practice Lv: every band's page is checked first, about 1 minute); it only taps the ad button in the SKIP dialog and never the item button. Only Simplified Chinese is recognized for now (both the game language and the emulator's system language). To watch them every day, put it before "AFK Farming" and turn on its "Rerun Earlier Tasks Each Day" option. Not checked by default |
-| Quit Game | Closes the game (the emulator stays open); does nothing if the game isn't running. Put it last in the task list to close the game once the tasks before it have finished. It doesn't run after a manual stop, and Idle (with no round limit) never ends by itself, so putting it after Idle has no effect |
-| Open Stats Window | Opens the Stats & Achievements window (see [Stats & Achievements](#stats--achievements) below; export your records there before switching packages, see [Backup & Restore](#backup--restore)) and lists the play records in the log (charts AP'd per difficulty, charts played but not yet AP, the last 10 rounds). Doesn't operate the emulator |
-| Test Notification | Sends a test message with the global option "Push Notifications" (see [Push Notifications](#push-notifications) below). Doesn't operate the emulator |
+| Game and accounts | [Start Game](#start-game) · [Switch Server](#switch-server) · [Switch Account](#switch-account) |
+| Free LIVE | [Repeat Play](#repeat-play) · [Use Up LB](#use-up-lb) · [AFK Farming](#afk-farming) · [AP Completion](#ap-completion) |
+| Events | [Challenge LIVE](#challenge-live) · [Trial LIVE](#trial-live) · [AFK Farming (Trial LIVE)](#afk-farming-trial-live) |
+| Multiplayer | [Gekiso Live](#gekiso-live) · [Arena](#arena) · [AFK Farming (Arena)](#afk-farming-arena) |
+| Daily rewards | [Claim Dailies](#claim-dailies) · [Watch Ads](#watch-ads) |
+| Tools and exit | [Quit Game](#quit-game) · [Open Stats Window](#open-stats-window) · [Test Notification](#test-notification) |
+
+### Game and accounts
+
+#### Start Game
+
+Launches the game if it isn't running, taps through the title screen, login bonuses and News, and enters the Home screen. Every task except Quit Game, Open Stats Window and Test Notification does this first, so it doesn't need to be checked separately.
+
+#### Switch Server
+
+Opens the selected client for subsequent tasks in this run until the next switch. A failed switch skips game tasks until a switch succeeds. For example, Switch Server (International) → Claim Dailies → Switch Server (Japan) → Use Up LB.
+
+No separate Start Game task is needed.
+
+#### Switch Account
+
+International server only.
+
+Logs out of the current bilibili account, logs in to the specified account from the game's login history (no password needed), then enters the Home screen; if already in the game, restarts the game first to get back to the title screen.
+
+Enter the account name as shown in the login history; part of it is fine, but it must match only one account. Can only switch to accounts in the login history; log in to a new account manually in the game once first.
+
+To rotate between multiple accounts, order the task list as "Switch Account (A) → other tasks → Switch Account (B) → other tasks". Never taps the account deletion option in Account Center or the ⓧ on the right of each login history row.
+
+Play records and Stats & Achievements don't distinguish between accounts yet.
+
+### Free LIVE
+
+#### Repeat Play
+
+Plays continuously in Free LIVE, with a choice of song selection (Current Song / Random / Non-AP Songs First / Song List), difficulty, number of rounds and LB per round.
+
+With difficulty set to "Highest Difficulty First", "Non-AP Songs First" fills EXPERT through EASY in order, then picks EXPERT songs at random when all are done; other song selection modes play EXPERT.
+
+#### Use Up LB
+
+Plays continuously until LIVE BOOST runs out (checks the count held before each round and stops at 0), without using Stars. Leveling up refills LB, so there may be more rounds than expected.
+
+#### AFK Farming
+
+Like Use Up LB, plays until LB runs out, then waits on the Formation screen, following the recovery countdown at the top right until LB recovers to the per-round cost, then continues (LB normally recovers 1 every 30 minutes; at a cost of 3, that's about one round every 90 minutes.
+
+It recovers faster at higher T.G.W CARD ranks; the wait follows the in-game countdown, so there's nothing to set).
+
+With LB per round set to 0 it doesn't wait for LB: checks the count held before each round, uses 1 if there is LB, otherwise continues at 0, and uses LB again once some recovers, playing nonstop.
+
+Runs until stopped manually or the round limit is reached; if the date changes while waiting, it logs in again, and during server maintenance it checks every 10 minutes and resumes AFK farming once the server is back.
+
+Option "Scheduled Claim" (on by default, every 4 hours): claims Studio Practice once at the start, then every set number of hours (1–12) returns to the Home screen between rounds or while waiting for LB to claim again, then comes back and continues AFK farming (Studio Practice accumulates for up to 12 hours; beyond that, efficiency drops to 30%); if a claim fails, it tries again 30 minutes later.
+
+Option "Claim Dailies Each Day" (on by default, 22:30): each day at the set time (the PC's local time), likewise returns to the Home screen to claim Missions, Mission Pass, Limited-Time Missions, Beginner Missions, T.G.W CARD, the free gacha pull and the Gift Box; if not everything was claimed, tries again 10 minutes later (up to 3 times a day).
+
+"Claim Dailies" in the task list only runs once before AFK farming; after crossing into a new day, this option takes care of it. The game's date changes at 3:00 every day; after AFK farming past 3:00, the new day's rewards are claimed at the set time.
+
+Option "Rerun Earlier Tasks Each Day" (off by default): 5 minutes after the game's daily date change (3:05 Beijing time, 4:05 Japan time), pauses AFK farming between rounds or while waiting for LB, runs the tasks that ran before AFK farming this time (e.g.
+
+Start Game, Claim Dailies, Use Up LB) again in the same order with the same options, moving on to the next one if a task fails, then continues AFK farming; AFK farming tasks (including ones with a round limit), Open Stats Window and Test Notification are not rerun, and Rounds must be 0 (unlimited).
+
+With multiple accounts, put "Switch Account" before each account's tasks, otherwise they are rerun on the account that is AFK farming. Doesn't use Stars. With the round limit set to 0, this task runs indefinitely. Put it last in the queue.
+
+#### AP Completion
+
+Plays the songs in the selected difficulties (EXPERT / HARD / NORMAL / EASY) that aren't ALL PERFECT yet until they are AP.
+
+Temporarily switches the Select Song screen to the "All" category and filters by "NO ALL PERFECT", restoring them after finishing normally.
+
+A song that still isn't AP after "Max Attempts per Song" is not played again this run; if none of those attempts finished (sync failure, life reaching 0), the chart is remembered and neither AP Completion nor "Non-AP Songs First" plays it for 3 days (most likely the chart no longer matches after a game update; it is retried later).
+
+### Events
+
+#### Challenge LIVE
+
+Only open during some events (ends with an error otherwise). Enters "CHALLENGE LIVE" from the LIVE top page and plays continuously, spending Challenge Pts (CP) instead of LB each round, until CP isn't enough for another round.
+
+When the amount held is below the chosen cost the game won't let OK be tapped (it shows "Not enough Challenge Pts."), so the dialog is cancelled and the task stops instead of tapping OK until it times out.
+
+The option "Challenge Pts per Round" defaults to 200 (×1, the cheapest, allowing the most rounds); 400 / 800 / 1600 (rewards ×2 / ×4 / ×8) or keeping the in-game setting are also available; with "Auto (by CP held)" each round picks the largest cost the Challenge Pts held can cover (1600 first, then 800, 400, 200) and plays until even 200 isn't covered; before the first round, it selects the cost in the CP settings and verifies the radio button before tapping OK.
+
+The song selection "Rotate Through Songs" (default) switches to the next song in the list each round, going back to the first after the last; "Non-AP Songs First" checks song by song before each round whether the selected difficulty is ALL PERFECT and plays non-AP songs first (up to 3 plays per song), then rotates once all are AP (with difficulty set to "Highest Difficulty First", fills EXPERT → HARD → NORMAL → EASY in order); it can also keep playing the currently selected song.
+
+Never taps "SKIP" on the Formation screen.
+
+#### Trial LIVE
+
+During the event, enter through Trial Songs. Choose a song selection mode, difficulty and LB cost. Play ends at the round limit or when LB runs out. Choose Auto or 1–5 LB. Drink refills are optional. Skip is unavailable.
+
+#### AFK Farming (Trial LIVE)
+
+Waits for LB to recover and resumes the trial. At **0** LB per round it spends no LB, uses no drinks and never waits for LB. Supports scheduled collection, dailies and daily reruns. Put unlimited runs last.
+
+### Multiplayer
+
+#### Gekiso Live
+
+Uses the current lineup in Free Battle. The game picks the song. Set difficulty, rounds and LB cost. LB is adjusted only after matchmaking, without drinks or waiting.
+
+If the cost cannot be confirmed, the tool tries to finish the round and stops matching. Results count as plays but do not affect Arena rank statistics.
+
+#### Arena
+
+Matchmaking leads to a roulette draw. The tool readies the chosen difficulty and plays without Skip, with at least 1% GREAT and ±16 ms timing variation. Set LB cost, drink refills and band rotation. There is no pause or retry.
+
+If recognition or sync fails, it waits for the round to end. Rank, points and judgments go to `data/arena.jsonl`.
+
+#### AFK Farming (Arena)
+
+Like AFK Farming, but plays Arena (same play style and options as above): when LB runs out it waits on the Arena top page until LB recovers to the per-round cost, then continues; with LB per round set to 0 it doesn't wait and plays nonstop.
+
+Scheduled Claim, Claim Dailies Each Day, Rerun Earlier Tasks Each Day, date changes and server maintenance are handled as in AFK Farming. With the round limit set to 0, this task runs indefinitely. Put it last in the queue.
+
+#### Arena band selection
+
+Set **Band Mode** to **Specified Band Rotation**, expand **Bands to rotate** and check at least one band. The checkboxes only apply in this mode. Choosing a single band, the current band or all bands ignores previous checks.
+
+Play starts with the first checked band in game order. After the configured number of rounds, the next checked band takes over. Picking one band keeps it active.
+
+MyGO!!!!! → Ave Mujica → 夢限大MewType → millsage → 一家Dumb Rock!
+
+> **Arena maintenance**　If only Arena is under maintenance, the tool returns home, skips the Arena task and continues the queue. Server-wide maintenance follows the separate rule below.
+
+### Daily rewards
+
+#### Claim Dailies
+
+Claims the rewards of Studio Practice (claim), Missions, Pass Missions and the normal PASS tier (one by one when there are several passes), Limited-Time Missions, Beginner Missions, T.G.W CARD, the free gacha pull and the Gift Box in turn; each can be turned off individually.
+
+Only taps a lit "Claim All" and OK on reward popups; for T.G.W CARD, it claims the daily points, the daily reward and items priced "Free" in the Shop's Catalog Shop, never those that cost Stars; the free gacha pull (on by default) only runs when the gacha entry on the Home screen shows the free badge, only taps the button labeled free / 1 pull and OK on a confirmation that says 0 Stars, skips the animation with SKIP (when the animation stops on an unrecognized screen with no buttons (the showcase of a newly pulled member) it taps the upper part of the screen once after a few seconds) and then only taps the button back to the gacha top (never "Pull again", paid pulls or ads); the result screenshot is saved in `data/recruit/` and shown in the MXU log, and Stars are checked before and after (only tested with the Simplified Chinese game language so far); it doesn't tap unrecognized popups and stops with an error.
+
+Daily missions are only complete after playing songs, so put it after the play tasks.
+
+Optional "Read Stories (Skip)" (off by default): skips through unread Band Story, Another Story and Bond Story episodes one by one, unlocking songs and claiming the rewards for finishing them; each episode downloads data the first time (Without Voice; about 30MB for Band Story).
+
+Optional "Event Stories (Skip)" (off by default): during a limited-time event, enters the event page via the LIVE top page → "EVENT" (when there are several events and an event selection dialog appears first, taps the ongoing one) and skips through the unread Event Story and Another Story episodes under "Event Story" one by one; this item is skipped when there is no limited-time event.
+
+#### Watch Ads
+
+Watches the in-game ads for the daily rewards; each item can be turned off individually: the CM gacha (3 a day, one pull each), LIVE BOOST recovery (twice a day, 10 LB each, can go over the cap) and the Studio Practice SKIP (once a day, an instant 360 minutes of practice rewards, shared by all bands).
+
+It follows the remaining count shown in the game and doesn't watch when it says 0 or the button is greyed out. The game has to be able to show ads: the Google Play version, on an emulator and network that Google is willing to serve ads to.
+
+When Google has no ad to serve, the game says the ad could not be loaded (the daily count is not used up): that item is set aside, the rest carries on, and it is tried again 1 and 2 minutes after the others are done.
+
+If it still fails, the item is reported as an error and a later AFK Farming run on the same day retries it after a while (30 minutes, then 1, 2 and 4 hours).
+
+While an ad plays, the tool only waits for it to finish (about 30 seconds to 1 minute each) and closes it with the Back key once the reward is granted; it never taps anything inside the ad, and a store page opened by the ad is closed with Back as well.
+
+If Back is pressed before the reward is granted and the ad asks whether to close it, the tool taps "Resume" and keeps waiting; if an ad still hasn't ended after 4 minutes, it gives up that reward and closes the ad (restarting the game if it can't be closed).
+
+For the CM gacha it only taps the button that says the pull is free for watching an ad and OK on a confirmation that says an ad will be watched and no Stars will be used, then only the button back to the gacha top (when the animation stops on an unrecognized screen with no buttons (the showcase of a newly pulled member) it taps the upper part of the screen once after a few seconds); Stars are checked before and after, and the result screenshot is saved in `data/recruit/` and kept in the "招募记录" (gacha history) tab of the stats window.
+
+For LIVE BOOST it only taps "Watch" on the ad tab and never touches the item or Star tabs.
+
+The Studio Practice SKIP is used on the band chosen in "Use It On" (by default the band with the highest Practice Lv: every band's page is checked first, about 1 minute); it only taps the ad button in the SKIP dialog and never the item button.
+
+Only Simplified Chinese is recognized for now (both the game language and the emulator's system language). To watch them every day, put it before "AFK Farming" and turn on its "Rerun Earlier Tasks Each Day" option. Not checked by default.
+
+### Tools and exit
+
+#### Quit Game
+
+Closes the game (the emulator stays open); does nothing if the game isn't running. Put it last in the task list to close the game once the tasks before it have finished.
+
+It doesn't run after a manual stop, and Idle (with no round limit) never ends by itself, so putting it after Idle has no effect.
+
+#### Open Stats Window
+
+Opens the Stats & Achievements window (see [Stats & Achievements](#stats--achievements) below; export your records there before switching packages, see [Backup & Restore](#backup--restore)) and lists the play records in the log (charts AP'd per difficulty, charts played but not yet AP, the last 10 rounds).
+
+Doesn't operate the emulator.
+
+#### Test Notification
+
+Sends a test message with the global option "Push Notifications" (see [Push Notifications](#push-notifications) below). Doesn't operate the emulator.
+
+## Options and behavior
+
+[Refill LB with Items When Low](#refill-lb-with-items-when-low) · [LB per Round: 4, 5 and "Auto"](#lb-per-round-4-5-and-auto) · [Use Skip](#use-skip) · [Other Options](#other-options) · [Stats & Achievements](#stats--achievements) · [Push Notifications](#push-notifications)
 
 ### Refill LB with Items When Low
 
-Repeat Play, Use Up LB, AFK Farming, AP Completion, Arena and AFK Farming (Arena) all have the option "Refill LB with Items When Low" (off by default): before each round, if LB held is less than the per-round cost, it goes through the LB "Settings" → "Recovery" and, only on the "Item" tab, uses Boost Drinks to top up just enough for this round (Small +1 first, then +10 if that's not enough); it taps OK only after verifying that the selected quantity, the recovery preview and the numbers on the confirmation popup all match; if it's not on the "Item" tab or anything doesn't match, it taps Cancel and won't refill again this run. Never uses Stars or watches ads.
+Repeat Play, Use Up LB, AFK Farming, AP Completion, Trial LIVE, AFK Farming (Trial LIVE), Arena and AFK Farming (Arena) all have the option "Refill LB with Items When Low" (off by default): before each round, if LB held is less than the per-round cost, it goes through the LB "Settings" → "Recovery" and, only on the "Item" tab, uses Boost Drinks to top up just enough for this round (Small +1 first, then +10 if that's not enough); it taps OK only after verifying that the selected quantity, the recovery preview and the numbers on the confirmation popup all match; if it's not on the "Item" tab or anything doesn't match, it taps Cancel and won't refill again this run.
+
+Never uses Stars or watches ads.
 
 The sub-option "Max Refill" is the maximum amount of LB refilled in this run; 0 means until the drinks run out. After the drinks run out, it continues as before (Use Up LB ends there, AFK Farming starts waiting for recovery). When LB per round is 0 or "Keep In-Game Setting", it doesn't refill and plays as usual.
 
 ### LB per Round: 4, 5 and "Auto"
 
-"LB per Round" can be 0–5 (Repeat Play, AP Completion and Arena can also keep the in-game setting). 4 and 5 are unlocked at T.G.W CARD Lv.10 and Lv.14; while locked, it uses the largest value the LB "Settings" popup offers and says so in the log.
+For Repeat Play, AP Completion, Gekiso Live, Arena, choose Auto, 0–5, or keep the in-game setting. Spending 4 or 5 LB requires T.G.W CARD level 10 or 14 respectively. If the selected amount is locked, the tool uses the highest available value in the dialog and logs the change.
 
 With "Auto (by LB held)", it opens the LB "Settings" popup before each round and picks by the LB held at that moment:
 
 - Normally the largest cost available (3 while 4 and 5 are locked); if fewer LB are held, it picks the amount held and consumes all that's left.
 - "Consume All" (up to 10 LB in one round, usable with 4 or more held; how many times a day depends on your monthly pass, e.g. 5 with the top tier) is used in two cases: 10 or more LB are held, or it saves 2 or more rounds compared with consuming round by round (e.g. with 7 held and a max cost of 3, round by round takes 3 rounds, Consume All takes 1).
 - "Consume All" is used until today's uses run out (uses made by hand in the game count too): once the popup shows that today's uses are used up, or it can't be ticked after being used today, that's recorded in `data/state.json` (per account when taking turns with "Switch Account") and it's not checked again that day (game date, which changes at 3:00 every day).
-- Use Up LB with Auto ends when LB runs out; AFK Farming and AFK Farming (Arena) with Auto consume each LB as soon as it recovers instead of waiting for several. AFK Farming with 0 still works as before: consume 1 while LB is held, otherwise 0.
+- With Auto, Use Up LB and Trial LIVE stop when LB runs out. Farming tasks wait for LB to recover.
+
+**Cost set to 0**　AFK Farming spends 1 LB per round while available and continues at 0. AFK Farming (Trial LIVE) always spends 0 and uses no drinks. Use Up LB and Trial LIVE offer Auto or 1–5 only.
 
 ### Use Skip
 
 Use Up LB and AFK Farming have the option "Use Skip" (off by default): before each round it first taps "Skip" on the Formation screen, picks the cost in the confirmation popup according to "LB per Round" (Auto also uses "Consume All" here), and skips the currently selected song; once the day's skips run out it plays normally. Skips don't count as rounds; the log at the end lists how many were skipped.
 
 - It only skips when the round would consume LB (LB per round 1–5 or Auto; AFK Farming with 0 skips only while LB is held, consuming 1). When LB runs out it doesn't skip (if the confirmation popup shows 0 held it taps "Close") and continues as before.
-- "Skip" in Challenge Live is never tapped, and Arena never skips.
+- Challenge LIVE · Trial LIVE · AFK Farming (Trial LIVE) · Gekiso Live · Arena · AFK Farming (Arena) — Skip is unavailable for these tasks.
 
 ### Other Options
 
@@ -70,6 +253,11 @@ Use Up LB and AFK Farming have the option "Use Skip" (off by default): before ea
 - By default, the UI log only shows progress and results. With the global option "Debug Log" on, sync, chart, touch and other details are shown too; the full log is always written to `data/ournotes.log`.
 - The global option "LIVE Stamp Reward" (`game.checkin_reward`, default: leave as is): on the first live of the 5th day each week the game shows the LIVE Stamp reward dialog, where you pick 1 of several rewards and Stars are preselected. You can switch it to Miracle Crystal, SP Skill Enhancement Ticket or Hope Prism: the tool taps that row, checks that it is selected and then taps OK. If the row cannot be selected or the dialog is not recognized, it just taps OK and takes whatever the game has selected, so the task never gets stuck. Only tested with the game in Simplified Chinese; rewards further down the list that need scrolling (the band prisms) are not offered.
 - The global option "Finish Current Song on Stop" is off by default. During play, wait until the last note before stopping (up to 10 minutes). Stop immediately during preparation, loading, matchmaking or results. Unsaved scores and Arena records may be lost. To interrupt an ongoing performance, exit the app. Minimizing to the tray keeps it running.
+
+## Updates and troubleshooting
+
+The updater chooses a hot update, restart or full package based on which files changed.
+
 - The global options "Check for Updates" and "Auto Update" are on by default: when a task starts, it checks GitHub for a newly released version and, if there is one, downloads it in the background; progress and results show up in the log when the task finishes. A check made within the last 10 minutes isn't repeated; if the check fails (GitHub can't be reached, for example), the log says so once a day. In MXU, Settings has an "Updates" group: the "Version Status" card at its top shows the current version, the latest version (fetched when Settings opens, no task needed), the result of the last check, and how far the new version has got (the card's text is in Chinese).
   - If only the playing part changed, the new version is switched in whenever no task is running, and the next task uses it; AFK Farming with no play limit pauses briefly between songs, switches over, and continues automatically.
   - If something the UI reads changed (tasks, options, UI text), the UI has to restart: once no task is running and the UI has been idle for 2 minutes, it closes the UI, switches over and reopens it (without starting tasks). If the UI is set to start tasks as soon as it opens (MXU's "Also auto-execute on manual launch"), it doesn't restart the UI for you; the update is applied after you close the UI.
@@ -78,7 +266,11 @@ Use Up LB and AFK Farming have the option "Use Skip" (off by default): before ea
   - With "Auto Update" off, you're only told about new versions and need to download the new archive manually. Older versions without the "Auto Update" option need one manual download.
   - What changed in each version is at the top of the welcome page: MXU shows it once the first time you open the UI after a new version is installed, and you can view it again under Settings → About.
 
-### Stats & Achievements
+> For `[WinError 5]`, check the denied path in `data/update.log`. Let tasks finish, close any MXU instances using that folder, reopen MXU and retry later. If it persists, keep the original folder and backups, extract a full package into a new folder and migrate your records as described below.
+
+Upgrading from v0.2.x to v0.3.x requires the full package. If you used MFAA, switch to MXU, import your records and configure the device and tasks again.
+
+## Stats & Achievements
 
 Total run time, play stats (plays per day, per difficulty, results per chart, Arena placements and rank points), today's dailies (whether the ads, gacha pulls and mission rewards have been done) and achievements (a few are hidden), updated after every play; run time from before this feature is estimated from the play records. Only counts plays by this tool; the pages are in Chinese only for now. Where to see them:
 
@@ -88,6 +280,8 @@ Total run time, play stats (plays per day, per difficulty, results per chart, Ar
 When a task finishes, the log shows a line with the run time of this run and the totals; each unlocked achievement gets a "★" line.
 
 ### Backup & Restore
+
+Export records before switching folders. Backups exclude MXU device settings and task queues, so keep the original folder.
 
 Play records, Arena records, run history, the dailies log (how many ads were watched and gacha pulls made), achievements and learned offsets all live in the package's `data` folder, so they're gone when you delete the package or switch to a newly downloaded full package. Before switching, export them with the 「备份与恢复」 (Backup & Restore) button at the top right of the Stats & Achievements window (the page opened by 「在浏览器里打开」 on the MXU Settings card can't export or import; use the window):
 
@@ -104,7 +298,7 @@ Play records, Arena records, run history, the dailies log (how many ads were wat
 
 Once you pick a service in the global option "Push Notifications" and fill in "Notification Address", a message is sent to your phone when:
 
-- A play task (Repeat Play, Use Up LB, AFK Farming, AP Completion, Challenge LIVE, Arena, AFK Farming (Arena)) finishes: how many rounds were played, how many were FC / AP / failed, and how long it took. Claim Dailies sends one too when it finishes.
+- After a play task, the notification lists rounds, FCs, APs, failures and elapsed time. Claim Dailies also sends a notification when it finishes.
 - A task ends with an error: what went wrong (the last error in the log) and how long it ran. Start Game and Switch Account notify only on errors; Open Stats Window never notifies.
 - AFK Farming runs into server maintenance: one message when it starts waiting, another when the server is back and AFK Farming continues.
 
@@ -162,16 +356,33 @@ The **Natural Actions** global switch (`play.humanize.enabled`, default `false`)
 
 Breaks happen before the next round (before matchmaking in Arena): a short break of 30–90 seconds about every 8 plays (5–11 per round, random), about 1 in 8 of them much longer (3–9 minutes); and a long break of 10–30 minutes after about 75 minutes of playing (chart time, 60–90 minutes per round). Fatigue builds up over about an hour; short breaks remove a little of it and long breaks almost all. Settings use the `play.humanize.` prefix: `rest_every_plays=8`, `rest_min_s=30`, `rest_max_s=90`, `rare_rest_chance=0.12`, `long_rest_minutes=75`, `long_rest_min_s=600`, `long_rest_max_s=1800`; `0` disables that kind of break. No break is scheduled once the play limit is reached or song selection confirms that no songs remain. Sufficient idle time waiting for LB or maintenance replaces a break (10 minutes counts as a long break). See [the sample configuration](../../config.example.yaml).
 
-**Daily Play Limit** (`loop.daily_hours`, default unlimited; 2 / 3 / 4 / 6 / 8 hours in the UI, up to 24 on the command line) caps play time per game day, counting each round from song selection to leaving the result screen (matchmaking included in Arena); breaks, LB waits and maintenance waits don't count. It is shared by all tasks on the same account of the same server and stored in `data/state.json`. It is checked before each round: AFK Farming (including Arena) waits until 5 minutes after the next date change and continues, still claiming on schedule and rerunning earlier tasks; other tasks end without counting as a failure. With Natural Actions on, each day's limit is randomly reduced to 85%–100% (the same for every run that day).
-
 With "Random GREAT" on, keep the in-game Notes Speed at the calibrated value (default 5.00). The GREAT window is ±83ms,
 and deliberate GREATs land 64–69ms off, leaving only a dozen or so milliseconds of margin for the overall offset: if the speed isn't the one used for calibration,
 the offset may exceed that margin, and late GREATs become GOODs (the combo is kept, but the result is wrong).
 The faster the speed, the shorter the first-note tracking time (about 1.8 seconds at 5.00, about 0.45 seconds at 10.00), and the harder it is to average out the sync error within a round,
 so this margin is tightest at 10.00.
 
+| Setting (`play.humanize.`) | Default | Meaning |
+|---|---|---|
+| `rest_every_plays` | `8` | Plays between short breaks (60%–140% of this value). Set to 0 to disable. |
+| `rest_min_s` / `rest_max_s` | `30` / `90` | Short break in seconds (0–3600). Set both to 0 to skip the wait. |
+| `rare_rest_chance` | `0.12` | Chance of extending a short break to 2–6 times the maximum, capped at one hour. |
+| `long_rest_minutes` | `75` | Minutes of play between long breaks (80%–120% of this value). Set to 0 to disable. |
+| `long_rest_min_s` / `long_rest_max_s` | `600` / `1800` | Long break in seconds (0–14400). |
+
+### Daily play limit
+
+**Daily Play Limit** (`loop.daily_hours`, default unlimited; 2 / 3 / 4 / 6 / 8 hours in the UI, up to 24 on the command line) caps play time per game day, counting each round from song selection to leaving the result screen (matchmaking included in Arena); breaks, LB waits and maintenance waits don't count.
+
+It is shared by all tasks on the same account of the same server and stored in `data/state.json`.
+
+It is checked before each round: AFK Farming (including Arena) waits until 5 minutes after the next date change and continues, still claiming on schedule and rerunning earlier tasks; other tasks end without counting as a failure.
+
+With Natural Actions on, each day's limit is randomly reduced to 85%–100% (the same for every run that day).
+
 ## Unexpected Situations
 
+- **Arena maintenance**　If only Arena is under maintenance, the tool returns home, skips the Arena task and continues the queue. Server-wide maintenance follows the separate rule below.
 - If the pause button at the top right isn't visible for `play.guard_lost_s` seconds in a row during play (default 2; paused, popup, hidden by an in-song effect), touches pause and resume once it's back (it was hidden by an effect, so for the rest of that song touches keep going even when it's hidden); if it stays hidden for `play.guard_abort_s` seconds (default 10), the round ends: if the game is paused it restarts from the beginning (counted in `loop.sync_retries`), otherwise (crash etc.) navigation finds its way back. Set `guard_lost_s` to 0 to disable this check. Arena has no pause button during play, so this check is off there
 - When first-note sync fails or life drops to 0, it pauses and taps "Retry" to restart the round, without wasting LB; if the song is still on its intro or loading screen (loading can take a long time on a slow network), it waits for the play screen before retrying (Arena can't be paused, so the round just plays out). If the first note still can't be seen within 40 seconds after one retry, the play screen itself is off (trying again won't help): it restarts the game, counts the round as failed and carries on; if that happens again before a round has been completed since the restart, it stops instead of burning more LB
 - While the screen is unrecognized, the app checks the game process every 30 seconds. If the game crashes, it restarts via adb and logs in again. Crashes and stalls share a limit of two consecutive restarts. The counter resets on reaching the results screen or after 12 seconds on recognized screens such as Home or song selection.
@@ -212,7 +423,7 @@ so this margin is tightest at 10.00.
 ## How It Works (Brief)
 
 1. **Navigation**: screenshot → OCR → determine the current screen from text and positions → tap buttons. Buttons are located precisely by their text first, falling back to fixed coordinates
-2. **Song recognition**: OCR reads the song title on the Formation screen, which is fuzzy-matched against the multilingual song titles from the chart site and the International server to get the musicId
+2. **Song recognition**　Song recognition prioritizes the cover, then checks the title and level. Conflicting matches can stop recognition for that round.
 3. **Sync**: after tapping start, it waits for the screen to settle, detects the first note appearing above its lane and tracks its leading edge. As the note approaches the judgment line it follows `y - y_h ∝ exp(t/τ)`; after fitting, the arrival time is extrapolated, and the song's zero point is derived from it
 4. **Play**: the chart is converted into touch gestures (tap, flick, long, trace), touches are injected via minitouch (MuMu IPC as the fallback), and a high-precision timer sends them on time. Following the game's judgment table, it keeps adjacent notes from "claiming" each other's touch points: neighbors flicking sideways at the same time get staggered start points, and upward flicks / traces that would be claimed by a later tap are pressed early
-5. **Results**: reads the judgment counts and FAST/SLOW, records the result and corrects the offset
+5. **Results**　The results reader groups judgments and FAST/SLOW counts. Low confidence, missing cells or inconsistent totals trigger per-cell reads. It checks two frames before recording results and adjusting timing.
