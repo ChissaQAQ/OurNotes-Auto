@@ -573,3 +573,82 @@ def test_notes_split_into_parts(tmp_path, sleeps):
     c = client(tmp_path / "b", response(200, json.dumps({"files": {"score/0001_03.notes.json": entry}}).encode()), *(response(200, raw) for _, raw in parts))
     with pytest.raises(ValueError, match="与清单 7 不符"):
         c.notes_raw(7, "expert")
+
+
+@pytest.mark.parametrize("decoded", [False, True])
+def test_gzip_score_uses_plain_digest_and_cache(tmp_path, decoded):
+    """#174：文件名和 size 对应解压后的 JSON，stored 对应传输的 gzip。"""
+    raw = b'{"notes":[]}'
+    packed = gzip.compress(raw)
+    name = f"assets/{sha(raw)}.json.gz"
+    entry = {"asset": name, "size": len(raw), "stored": len(packed)}
+    manifest = json.dumps({"files": {"score/0001_03.notes.json": entry}}).encode()
+    c = client(tmp_path, response(200, manifest), response(200, raw if decoded else packed))
+    assert c.notes_bytes(1, "expert") == raw
+    assert c.http.urls[-1].endswith(name)
+    assert (tmp_path / name.removesuffix(".gz")).read_bytes() == raw
+    assert client(tmp_path).notes_raw(1, "expert") == {"notes": []}
+    assert client(tmp_path).asset(name.removesuffix(".gz")) == raw
+
+
+def test_mixed_parts_and_jacket(tmp_path):
+    """同一清单混用三列、四列分块。只取封面时不下载谱面。"""
+    plain, raw = b"false", b"[]"
+    packed = gzip.compress(raw)
+    parts = [["mirror", f"assets/{sha(plain)}.json", len(plain)],
+             ["notes", f"assets/{sha(raw)}.json.gz", len(raw), len(packed)]]
+    man = json.loads(jacket_manifest())
+    man["files"]["score/0001_03.notes.json"] = {"parts": parts, "size": 30}
+    c = client(tmp_path, response(200, json.dumps(man).encode()), response(200, JACKET),
+               response(200, plain), response(200, packed))
+    assert c.jacket(1, ["expert"]) == JACKET and len(c.http.urls) == 2
+    assert c.notes_raw(1, "expert") == {"mirror": False, "notes": []}
+    assert client(tmp_path).notes_bytes(1, "expert") == b'{"mirror":false,"notes":[]}'
+
+
+@pytest.mark.parametrize("fault", ["truncated", "digest", "json", "size", "stored", "oversize"])
+def test_invalid_gzip_never_cached(tmp_path, fault, monkeypatch):
+    raw = b"not json" if fault == "json" else b'{"notes":[]}'
+    packed = gzip.compress(raw)
+    if fault == "truncated":
+        packed = packed[:-6]
+    if fault == "oversize":
+        monkeypatch.setattr(bdon, "MAX_SCORE_BYTES", len(raw) - 1)
+    name = f"assets/{SHA_A if fault == 'digest' else sha(raw)}.json.gz"
+    entry = {"asset": name, "size": len(raw) + (fault == "size"), "stored": len(packed) + (fault == "stored")}
+    manifest = json.dumps({"files": {"score/0001_03.notes.json": entry}}).encode()
+    c = client(tmp_path, response(200, manifest), response(200, packed))
+    with pytest.raises(ConnectionError):
+        c.chart(1, "expert")
+    assert not list((tmp_path / "assets").glob("*"))
+
+
+@pytest.mark.parametrize("part", [
+    ["notes", f"assets/{SHA_A}.json.gz", 2, "22"],
+    ["notes", f"assets/{SHA_A}.json.gz", -1, 22],
+    ["notes", "assets/../bad.json.gz", 2, 22],
+    ["notes", f"assets/{SHA_A}.json.gz.exe", 2, 22],
+])
+def test_bad_part_rejected_before_caching(tmp_path, part):
+    man = {"files": {"score/0001_03.notes.json": {"parts": [part]}}}
+    c = client(tmp_path, response(200, json.dumps(man).encode()))
+    with pytest.raises(ConnectionError):
+        c.notes_bytes(1, "expert")
+    assert not (tmp_path / "manifests/1_expert.json").exists()
+
+
+def test_gzip_chart_parse_and_missing_field(tmp_path):
+    data = {"format": "nnnotes.live-score/1", "notes": [], "lines": [], "tickSegments": {"bpm": [{"bpm": 120}]}}
+    for valid in (False, True):
+        if valid:
+            data["tickSegments"]["bpm"][0]["startTick"] = 0
+        raw = json.dumps(data).encode()
+        packed = gzip.compress(raw)
+        entry = {"asset": f"assets/{sha(raw)}.json.gz", "size": len(raw), "stored": len(packed)}
+        man = json.dumps({"files": {"score/0001_03.notes.json": entry}}).encode()
+        c = client(tmp_path / str(valid), response(200, man), response(200, packed))
+        if valid:
+            assert c.chart(1, "expert").music_id == 1
+        else:
+            with pytest.raises(bdon.ChartFormatError, match="startTick"):
+                c.chart(1, "expert")

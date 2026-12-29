@@ -132,6 +132,7 @@ def load(name: str) -> list[OcrItem]:
         ("login_history_1440p", Screen.LOGIN_HISTORY),  # 2560x1440 下 SDK 弹窗约 0.75 倍（#54）
         ("connect_error", Screen.CONNECT_ERROR),  # 点 TAP TO START 后连不上服务器
         ("maintenance", Screen.MAINTENANCE),  # 服务器维护中（登录时、对局中途都会弹出）
+        ("arena_maintenance", Screen.ARENA_MAINTENANCE),
         ("data_download", Screen.DATA_DOWNLOAD),  # 游戏更新后登录时下载追加数据
         ("update_required", Screen.UPDATE_REQUIRED),  # 检测到新版本：只有「前往商店」
         ("login_bonus_event", Screen.LOGIN_BONUS),
@@ -272,6 +273,37 @@ def test_account_named_bilibili(name):
 def test_maintenance_period():
     assert maintenance_period(load("maintenance")) == "2026/10/02 11:00 ~ 2026/10/02 16:00"
     assert maintenance_period(load("title")) is None
+
+
+@pytest.mark.parametrize("header,message,button", [
+    ("功能維護中", "目前正在進行激奏舞台的維護。", "返回主頁"),
+    ("機能メンテナンス中", "現在、撃奏アリーナはメンテナンス中です。", "ホームに戻る"),
+    ("", "目前正在进行激 奏 舞 台的维护。", "返回主页"),
+    ("功能维护中", "目前正在进行激奏舞台的维护。", ""),
+    ("功能维护中", "激奏舞台", "返回主页"),
+])
+def test_arena_maintenance_does_not_depend_on_dates(header, message, button):
+    items = [
+        OcrItem(560, 32, 160, 30, localize(header)),
+        OcrItem(650, 162, 360, 25, localize(message)),
+        OcrItem(580, 635, 120, 28, localize(button)),
+    ]
+    assert classify(items) is Screen.ARENA_MAINTENANCE
+    assert maintenance_period(items) is None
+
+
+def test_arena_maintenance_keeps_other_dialogs_distinct():
+    items = load("arena_maintenance")
+    assert maintenance_period(items) == "2026/12/28 14:00 ~ 2026/12/29 14:00"
+    assert classify(items + load("maintenance")) is Screen.MAINTENANCE
+    assert classify(items + [OcrItem(500, 50, 200, 28, "检测到新版本")]) is Screen.UPDATE_REQUIRED
+    assert classify(items + [OcrItem(500, 400, 200, 28, "Now Loading")]) is Screen.UNKNOWN
+    assert classify([i for i in items if "激奏舞台" not in i.text]) is not Screen.ARENA_MAINTENANCE
+    notice = [i for i in items if i.text not in ("功能维护中", "返回主页")]
+    assert classify(notice) is not Screen.ARENA_MAINTENANCE
+    notice += [OcrItem(530, 30, 220, 28, "功能维护公告"), OcrItem(580, 635, 120, 28, "返回主页")]
+    assert classify(notice) is not Screen.ARENA_MAINTENANCE
+    assert classify(load("arena_top")) is Screen.ARENA_TOP
 
 
 def test_band_confirm_song():

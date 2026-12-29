@@ -100,6 +100,7 @@ class Screen(StrEnum):
     # 「服务器正在维护中」：只有「返回标题画面」和「官方Discord」，登录时、对局中途都可能弹出。
     # 任务直接失败；挂机隔一阵回到标题画面重新登录看看开服没有
     MAINTENANCE = "维护中"
+    ARENA_MAINTENANCE = "激奏舞台维护中"  # 只有这个功能不可用，能返回主页继续其他任务
     # 登录时（游戏更新后）的「数据下载」：「即将下载追加的游戏数据。」左取消右 OK，点 OK 下载（不花钱）
     DATA_DOWNLOAD = "数据下载"
     # 「检测到新版本」：游戏需要进行版本更新，只有「前往商店」（会跳到应用商店），不点，任务直接失败
@@ -337,7 +338,7 @@ def in_roi(item: OcrItem, roi: Rect) -> bool:
 def find(items: list[OcrItem], text: str, roi: Rect | None = None, exact: bool = False) -> OcrItem | None:
     """第一个包含 ``text``（``exact`` 时为等于）的识别项（忽略空白）。"""
     for it in items:
-        t = _compact(it.text)
+        t = it.compact
         if (t == text if exact else text in t) and (roi is None or in_roi(it, roi)):
             return it
     return None
@@ -367,7 +368,7 @@ def story_title(items: list[OcrItem]) -> str | None:
 
 def sdk_logo(items: list[OcrItem]) -> OcrItem | None:
     """B 站 SDK 弹窗顶部的 bilibili 标志。取最上面的：登录记录里的账号名也可能带 bilibili（在标志下面）。"""
-    logos = [it for it in items if "bilibili" in _compact(it.text) and in_roi(it, SDK_LOGO_ROI)]
+    logos = [it for it in items if "bilibili" in it.compact and in_roi(it, SDK_LOGO_ROI)]
     return min(logos, key=lambda it: it.cy, default=None)
 
 
@@ -394,7 +395,7 @@ def skip_button(items: list[OcrItem], roi: Rect = SKIP_CORNER_ROI) -> OcrItem | 
 
 def skip_left(items: list[OcrItem]) -> int | None:
     """乐队确认页、跳过确认弹窗上还能跳过几次（「还剩2次」，English 的「x2」「Left」读成两项），读不到为 None。"""
-    text = "".join(_compact(it.text) for it in sorted(items, key=lambda i: i.x) if in_roi(it, SKIP_LEFT_ROI))
+    text = "".join(it.compact for it in sorted(items, key=lambda i: i.x) if in_roi(it, SKIP_LEFT_ROI))
     m = re.search(r"\d+", text)
     return int(m[0]) if m else None
 
@@ -424,7 +425,7 @@ def _setting_dialog(items: list[OcrItem], title: OcrItem) -> Screen:
     """「消耗设置」弹窗是 LIVE BOOST 的还是挑战演出的挑战pt。活动期间 LB 弹窗每行也写着「活动pt」「挑战pt」，
     所以看标题（「挑战pt消耗设置」/「LIVE BOOST消耗设置」，后者常读成「EBCOS消耗设置」之类）
     和只有 LB 弹窗才有的「全部消耗」，都看不出时看单选项前的「CP」。"""
-    t = _compact(title.text).upper()
+    t = title.compact.upper()
     if "挑战" in t:
         return Screen.CP_SETTING
     if "BOOST" in t or "LIVE" in t or find(items, "全部消耗"):
@@ -449,6 +450,23 @@ def arena_rank_change(items: list[OcrItem], roi: Rect = (0, 0, 1280, 360)) -> Sc
     return rank
 
 
+ARENA_MAINTENANCE_HOME_ROI: Rect = (490, 600, 300, 100)
+
+
+def _arena_maintenance(items: list[OcrItem]) -> bool:
+    """功能维护弹窗。正文要指向激奏舞台，不能凭维护时间、公告文字或一个主页按钮就跳过任务。"""
+    message = "".join(it.compact for it in items if in_roi(it, (520, 110, 700, 115)))
+    if "激奏舞台" not in message:
+        return False
+    titles = [it.compact for it in items if in_roi(it, (420, 10, 440, 75))]
+    if any("公告" in title for title in titles):
+        return False
+    header = any(title in ("功能维护中", "功能维护") for title in titles)
+    home = find(items, "返回主页", ARENA_MAINTENANCE_HOME_ROI, exact=True) is not None
+    # 标题、按钮偶尔会漏读一个。正文只读到「激奏舞台」时，必须同时有标题和按钮。
+    return (header and home) or ("维护" in message and (header or home))
+
+
 def classify(items: list[OcrItem]) -> Screen:
     now_loading = any("LOADING" in it.text.upper() for it in items)
     for text, screen in _DIALOGS.items():
@@ -460,6 +478,8 @@ def classify(items: list[OcrItem]) -> Screen:
     if now_loading:
         # 激奏舞台「正在匹配」中间的转圈图写着 Now Loading
         return Screen.ARENA_MATCHING if find(items, "正在匹配", ARENA_MATCHING_ROI) else Screen.UNKNOWN
+    if _arena_maintenance(items):
+        return Screen.ARENA_MAINTENANCE
     # 跳过确认的标题别的语言没见过：左下「关闭」、右下「跳过」，中间有「全部消耗」
     if (
         find(items, "全部消耗", exact=True)
@@ -575,7 +595,7 @@ def home_talk(items: list[OcrItem]) -> bool:
             and re.fullmatch("[A-Za-z]", it.text.strip())
         ):
             return False
-    name = any(in_roi(it, HOME_TALK_NAME_ROI) and len(_compact(it.text)) <= HOME_TALK_NAME_MAX for it in items)
+    name = any(in_roi(it, HOME_TALK_NAME_ROI) and len(it.compact) <= HOME_TALK_NAME_MAX for it in items)
     left, right = HOME_TALK_LINE_LEFT
     return name and any(in_roi(it, HOME_TALK_LINE_ROI) and left <= it.x <= right for it in items)
 
@@ -596,7 +616,7 @@ def _arena(items: list[OcrItem]) -> Screen | None:
         return Screen.ARENA_MATCH_FAILED
     if find(items, "难度选择", TOP_CENTER_ROI):
         return Screen.ARENA_DIFFICULTY
-    if any(in_roi(it, ARENA_RESULT_ROI) and _compact(it.text).startswith("结果") for it in items):
+    if any(in_roi(it, ARENA_RESULT_ROI) and it.compact.startswith("结果") for it in items):
         return Screen.ARENA_RESULT
     # 「激奏BESTPERFORMER」的前两个字常读错（激秦、激春）
     if not find(items, "结算", TITLE_ROI) and (
@@ -671,7 +691,7 @@ _MAINT_TIME = re.compile(r"(\d{4}/\d{1,2}/\d{1,2})\D*?(\d{1,2}:\d{2})")
 def maintenance_period(items: list[OcrItem]) -> str | None:
     """维护页上写的维护时间（如「2026/10/02 11:00 ~ 2026/10/02 16:00」），读不到为 None。"""
     for it in items:
-        times = _MAINT_TIME.findall(_compact(it.text))
+        times = _MAINT_TIME.findall(it.compact)
         if times:
             return " ~ ".join(f"{d} {t}" for d, t in times)
     return None
@@ -859,7 +879,7 @@ def lb_all_left(items: list[OcrItem]) -> int | None:
 def lb_held(items: list[OcrItem]) -> int | None:
     """消耗设置弹窗上的 LB 持有数量（「24/99」中的 24）。English 界面上是「2 / 99」，斜杠常读成「1」（「2199」）。"""
     for it in items:
-        m = re.fullmatch(r"(\d+)/\d+|(\d{1,2})1(99)", _compact(it.text))
+        m = re.fullmatch(r"(\d+)/\d+|(\d{1,2})1(99)", it.compact)
         if m and in_roi(it, LB_HELD_ROI):
             return int(m.group(1) or m.group(2))
     return None
@@ -951,7 +971,7 @@ def challenge_rows(items: list[OcrItem], *, trial: bool = False) -> list[tuple[s
         left = 200  # 试炼页未选中的短曲名位置比挑战页更靠左
     rows: list[tuple[str, float, float]] = []
     for it in sorted(items, key=lambda it: it.cy):
-        t = _compact(it.text)
+        t = it.compact
         cx = it.x + it.w / 2
         if len(t) < 2 or not left <= cx <= right or not 60 <= it.cy <= 640:
             continue
@@ -987,7 +1007,7 @@ def select_panel_title(items: list[OcrItem]) -> str | None:
 
 def all_perfect_mark(items: list[OcrItem]) -> bool:
     """乐曲选择页右侧面板上有 ALL PERFECT 标记：选中的歌在所选难度已经 AP（OCR 会去掉中间的空格）。"""
-    return any(in_roi(it, CLEAR_MARK_ROI) and re.search(r"PERFE|ERFECT", _compact(it.text).upper()) for it in items)
+    return any(in_roi(it, CLEAR_MARK_ROI) and re.search(r"PERFE|ERFECT", it.compact.upper()) for it in items)
 
 
 def same_title(a: str | None, b: str | None) -> bool:
@@ -1043,7 +1063,7 @@ def lb_drinks(items: list[OcrItem]) -> list[LbDrink]:
     """恢复LIVE BOOST「道具」页上认得的饮料，从上到下（名字认不出、数量没读到的行不要）。"""
     drinks = []
     for it in _join_rows([i for i in items if i.x + i.w / 2 <= LB_DRINK_NAME_X]):
-        m = LB_DRINK_NAME.fullmatch(_compact(it.text).upper())
+        m = LB_DRINK_NAME.fullmatch(it.compact.upper())
         if not m:
             continue
         for c in items:
@@ -1076,7 +1096,7 @@ def lb_preview(items: list[OcrItem]) -> tuple[int | None, int | None] | None:
 def lb_recover_amount(items: list[OcrItem]) -> int | None:
     """恢复确认弹窗「将恢复n点LIVE BOOST。」里的 n。"""
     for it in items:
-        m = re.search(r"恢复(\d+)点", _compact(it.text))
+        m = re.search(r"恢复(\d+)点", it.compact)
         if m:
             return int(m.group(1))
     return None

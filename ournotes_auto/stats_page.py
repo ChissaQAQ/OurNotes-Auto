@@ -1865,19 +1865,39 @@ def _pager(key: str, total: int, unit: str, size: int = PAGE_SIZE) -> str:
             f'<button data-p="last" title="最后一页" aria-label="最后一页">{_ic("u-last")}</button></div>')
 
 
+def _play_rows(plays: Sequence[PlayResult]) -> str:
+    """一组演奏记录的 JSON，去掉最外层数组括号，拼页时再统一加。"""
+    rows = []
+    for r in plays:
+        d = str(r.difficulty).lower()
+        rows.append([round(r.timestamp), r.music_id, DIFFICULTIES.index(d) if d in DIFFICULTIES else str(r.difficulty),
+                     r.perfect, r.great, r.good, r.bad, r.miss, _VERDICT.get(verdict(r), 0), r.score])
+    return json.dumps(rows, ensure_ascii=False, separators=(",", ":"))[1:-1]
+
+
 def _plays_json(view: View, plays: Sequence) -> str:
     """「全部演奏」的数据，页面脚本按页生成表格行。每局 [时间, 曲目, 难度, P, G, g, B, M, 结果, 分数]，
     难度是 DIFFICULTIES 的序号（不认识的难度直接写名字），曲名另外按曲目 ID 存一份；``<`` 转义后放进 <script> 也安全。"""
     titles: dict[int, str] = {}
-    rows = []
     for r in plays:
         if r.music_id not in titles:
             titles[r.music_id] = _title(view, r.music_id)
-        d = str(r.difficulty).lower()
-        rows.append([round(r.timestamp), r.music_id, DIFFICULTIES.index(d) if d in DIFFICULTIES else str(r.difficulty),
-                     r.perfect, r.great, r.good, r.bad, r.miss, _VERDICT.get(verdict(r), 0), r.score])
-    data = {"d": list(DIFFICULTIES), "t": titles, "r": rows}
-    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+    # 最新的局在开头，从末尾分块后，追加一局通常只需重新生成最前面的一块。
+    # 只复用同一批只读历史对象，改写文件、补录激奏舞台后按实际变动的分块重算。
+    prior = view.play_blocks
+    blocks = []
+    for i, end in enumerate(range(len(plays), 0, -512)):
+        group = tuple(plays[max(0, end - 512):end])
+        old = prior[i] if prior is not None and i < len(prior) else None
+        if old and len(old[0]) == len(group) and all(a is b for a, b in zip(group, old[0])):
+            blocks.append(old)
+        else:
+            blocks.append((group, _play_rows(group)))
+    if prior is not None:
+        prior[:] = blocks
+    header = json.dumps({"d": list(DIFFICULTIES), "t": titles}, ensure_ascii=False, separators=(",", ":"))
+    rows = ",".join(text for _, text in reversed(blocks))
+    return (header[:-1] + ',"r":[' + rows + "]}").replace("<", "\\u003c")
 
 
 def _arena_json(view: View, games: Sequence) -> str:

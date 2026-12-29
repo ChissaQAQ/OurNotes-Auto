@@ -310,7 +310,7 @@ def drop_refill_without_cost(cfg: Config) -> None:
 
 def cmd_run(cfg: Config, args) -> int:
     """全自动循环：从当前画面导航到自由演出（或挑战演出），识别曲目并连续演奏。游戏没在运行时先启动它。"""
-    from .runner import NavigationError, Runner
+    from .runner import ArenaMaintenance, NavigationError, Runner
     from .sources import make_source
     from .stats import Library, Tracker
 
@@ -383,6 +383,10 @@ def cmd_run(cfg: Config, args) -> int:
             ctx.nav.launch_started_at = launched_at
             try:
                 ctx.nav.ensure_in_game()  # 刚启动：等过标题画面、登录奖励、公告
+            except ArenaMaintenance as e:
+                args.summary = f"{e}，跳过本次激奏舞台"
+                logger.info("%s", args.summary)
+                return 0
             except NavigationError as e:
                 if stop.is_set():
                     logger.info("已停止")

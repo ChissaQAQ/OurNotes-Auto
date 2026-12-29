@@ -563,6 +563,31 @@ def test_page_charts_by_song(tmp_path):
     assert '显示 2 / 2 首' in page
 
 
+def test_page_reuses_only_unchanged_play_blocks(monkeypatch):
+    view = stats.View(stats.Totals(), {}, [], T0, title=lambda mid: "</script>", play_blocks=[])
+    rows = [play(t=i) for i in reversed(range(1025))]
+    sizes = []
+    render = stats_page._play_rows
+
+    def count(group):
+        sizes.append(len(group))
+        return render(group)
+
+    monkeypatch.setattr(stats_page, "_play_rows", count)
+    raw = stats_page._plays_json(view, rows)
+    assert sizes == [512, 512, 1] and "</script>" not in raw
+    sizes.clear()
+    rows.insert(0, play(t=1025))
+    view.title = lambda mid: "新歌名"
+    data = json.loads(stats_page._plays_json(view, rows))
+    assert sizes == [2] and data["t"]["1"] == "新歌名"
+    assert [r[0] for r in data["r"]] == [r.timestamp for r in rows]
+    sizes.clear()
+    rows[-1] = play(2, t=0)
+    data = json.loads(stats_page._plays_json(view, rows))
+    assert sizes == [512] and data["r"][-1][1] == 2
+
+
 def test_page_runs_paged(tmp_path):
     """运行记录分页：运行超过一页时有翻页条；每局都放进页面的数据里（新的在前），曲名转义后放进 <script> 也安全。"""
     n = stats.PAGE_SIZE + 3
@@ -686,6 +711,76 @@ def test_next_goals_skip_hidden_and_unlocked(tmp_path):
 
 def running(tmp_path):
     return sorted(p.name for p in (tmp_path / RUNNING).iterdir())
+
+
+def test_incremental_stats_equal_full_history(tmp_path):
+    # 早期缺运行记录的局用中位间隔估时。夹入历史记录后要重算估时，不能只把局数加一。
+    store(tmp_path, [play(t=-700), play(t=-550), play(t=-250)])
+    db = RecordStore(tmp_path)
+    cache = stats._StatsCache(tmp_path)
+    live = Session(T0, T0, "打歌")
+    sessions = [live]
+    library = stats.Library()
+
+    def check(reused):
+        rows, games = cache.plays.read(), cache.games.read()
+        chores = db.chore_history(limit=None)
+        actual = cache.calculate(rows, sessions, library, games, chores, live)
+        assert actual == compute(db.history(None), sessions, library, db.arena_history(None), chores)
+        assert cache.reused == reused
+        return actual
+
+    first, _ = check(0)
+    live.end += 120
+    db.append(play(t=100))
+    check(3)
+    # 同一时刻的演奏、运行、对局、日常按原有顺序计入。
+    live.end += 120
+    db.append(play(t=240))
+    db.append_arena(ArenaResult(played=True, placement=1, timestamp=live.end))
+    db.append_chore(Chore("recruit", timestamp=live.end))
+    check(4)
+    live.end += 60
+    check(4)
+    assert first.plays == 3
+    db.append(play(t=-560, miss=1))
+    check(0)
+    check(6)
+    db.records_path.write_bytes(db.records_path.read_bytes().replace(b"expert", b"master"))
+    check(0)
+    db.append_chore(Chore("ad_recruit", timestamp=T0 - 60))
+    check(0)
+    library.bands[1] = "mygo"
+    check(0)
+    sessions.append(Session(T0 - 100, T0 + 1, "并行任务"))
+    check(0)
+    sessions.pop()
+    check(0)
+    check(6)
+    live.end -= 10
+    check(0)
+    db.append(play(t=500))
+    check(0)
+
+
+@pytest.mark.parametrize("start,advance", [(0, 120), (0.03, 120.05), (0.08, 120.05)])
+def test_tracker_refresh_matches_uncached_pages_and_releases_history(tmp_path, start, advance):
+    now = [T0 + start]
+    store(tmp_path, [play(t=-50)])
+    tracker = Tracker(tmp_path, clock=lambda: now[0])
+    tracker.start()
+    try:
+        now[0] += advance
+        store(tmp_path, [play(t=100)])
+        tracker.update(RunStats(plays=1))
+        assert tracker._cache.reused == 1
+        files = [tmp_path / name for name in (PAGE_HTML, PAGE_MD, PAGE_MXU, PAGE_VER, UNLOCKED)]
+        pages = [p.read_bytes() for p in files]
+        refresh(tmp_path, live=tracker.session, now=now[0])
+        assert pages == [p.read_bytes() for p in files]
+    finally:
+        tracker.finish(RunStats(plays=1))
+    assert tracker._cache is None
 
 
 def test_tracker_wait_only_writes_live(tmp_path, monkeypatch):

@@ -4,7 +4,7 @@
 - 清单：``charts/{musicId}_{difficulty}.json``，``files["score/NNNN_0X.notes.json"]`` 指向谱面文件：
   小文件为 ``{"asset": "assets/<sha256>.json"}``，大文件按顶层键拆分为
   ``{"parts": [[key, asset, size], ...], "size": 总大小}``；
-- 资源文件名即内容的 sha256，下载后校验；
+- 谱面文件和分块也可能是 ``.json.gz``，压缩大小为 stored 或分块第四列。文件名的 sha256 和 size 都按解压后的内容校验；
 - 索引条目的 ``bytes`` 是清单里各文件大小的和：谱面站重新生成过一张谱面（改了谱面、换了封面……），它就变了。
   缓存里的清单、随包附带的谱面是不是旧的都靠它看（:meth:`BdonClient._manifest_outdated`、:data:`SAME_CHART`）；
 - 封面：清单里的 ``livescene/textures/jkt_*.png``（同一首歌各难度是同一张），只用来认歌，见 :meth:`BdonClient.jacket`。
@@ -24,6 +24,7 @@ from __future__ import annotations
 import functools
 import gzip
 import hashlib
+import io
 import json
 import logging
 import os
@@ -44,7 +45,7 @@ import requests
 from .. import __version__
 from ..config import ChartsConfig
 from .model import Chart
-from .parser import parse_live_score
+from .parser import ChartFormatError, parse_live_score
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,8 @@ BUNDLE = Path(__file__).with_name("bundle")
 BUNDLE_INDEX = "charts.json"
 # 曲目列表的条目里这几项和打包时一样，包里的谱面就还是谱面站现在的那一版（bytes 见模块说明）
 SAME_CHART = ("bytes", "notes", "fullComboCount", "durationMs")
+SCORE_ASSET = re.compile(r"assets/[a-f0-9]{64}\.json(?:\.gz)?")
+MAX_SCORE_BYTES = 16 * 1024 * 1024  # 限制单个 gzip 谱面或分块的解压量
 _explained: set[str] = set()  # 这个进程里已经说明过连不上原因的主机
 
 
@@ -84,6 +87,30 @@ def _index(raw: bytes) -> dict:
     return data
 
 
+def _valid_score_asset(name: str, size: int | None, stored: int | None = None) -> bool:
+    return (
+        isinstance(name, str) and SCORE_ASSET.fullmatch(name) is not None
+        and (size is None or (type(size) is int and size > 0))
+        and (stored is None or (name.endswith(".gz") and type(stored) is int and stored > 0))
+    )
+
+
+def _decode_score(raw: bytes, size: int | None, stored: int | None) -> bytes:
+    # HTTP Content-Encoding 可能已由 requests 解压，只有仍是 gzip 时才检查传输大小。
+    if raw.startswith(b"\x1f\x8b"):
+        if stored is not None and len(raw) != stored:
+            raise ValueError("谱面压缩大小与清单不符")
+        limit = min(size, MAX_SCORE_BYTES) if size is not None else MAX_SCORE_BYTES
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+                raw = stream.read(limit + 1)
+        except (OSError, EOFError, zlib.error) as e:
+            raise ValueError("谱面 gzip 解压失败") from e
+    if len(raw) > MAX_SCORE_BYTES or (size is not None and len(raw) != size):
+        raise ValueError("谱面解压大小超限或与清单不符")
+    return raw
+
+
 def _validate_manifest(raw: bytes) -> None:
     data = json.loads(raw)
     files = data.get("files") if isinstance(data, dict) else None
@@ -92,13 +119,19 @@ def _validate_manifest(raw: bytes) -> None:
     for name, item in files.items():
         if "asset" in item and not isinstance(item["asset"], str):
             raise ValueError("清单资源格式错误")
-        if name.startswith("score/") and name.endswith(".notes.json") and not item.get("asset"):
-            parts = item.get("parts")
-            if not isinstance(parts, list) or not parts or not all(
-                isinstance(p, list) and len(p) == 3 and isinstance(p[0], str) and isinstance(p[1], str) and isinstance(p[2], int)
-                for p in parts
-            ):
-                raise ValueError("谱面分块格式错误")
+        if not (name.startswith("score/") and name.endswith(".notes.json")):
+            continue
+        if "asset" in item:
+            if not _valid_score_asset(item["asset"], item.get("size"), item.get("stored")):
+                raise ValueError("谱面资源格式错误")
+            continue
+        parts = item.get("parts")
+        if not isinstance(parts, list) or not parts or not all(
+            isinstance(p, list) and len(p) in (3, 4) and isinstance(p[0], str)
+            and None not in p[2:] and _valid_score_asset(*p[1:])
+            for p in parts
+        ):
+            raise ValueError("谱面分块格式错误")
 
 
 def bundled_index() -> dict[str, Any] | None:
@@ -199,8 +232,10 @@ class BdonClient:
         optional: bool = False,
         transform: Callable[[bytes], bytes] | None = None,
         outdated: bool = False,
+        decode: Callable[[bytes], bytes] | None = None,
     ) -> bytes:
         """``optional``：可有可无的文件（封面），主机这次打开程序后下载失败过就先不下载（抛出 :class:`HostDown`）。
+        ``decode``：下载后、校验前解码。缓存里保存解码后的原文，每次读取仍校验。
         ``transform``：下载、校验之后，存进缓存之前对内容做的处理（把封面缩小）。
         ``outdated``：缓存里的那份已知是旧的，和过期了一样办——只试一次，下载不了先用旧的。"""
         retries = 3
@@ -226,6 +261,8 @@ class BdonClient:
             raise HostDown(f"{urlsplit(url).hostname} 这次打开程序后下载失败过，下次打开程序再下载 {url}")
         try:
             raw = self._get(url, retries)
+            if decode is not None:
+                raw = decode(raw)
             self._validate(rel, raw, asset)
         except (ConnectionError, ChartNotFound, ValueError) as e:
             if old is not None:
@@ -313,8 +350,14 @@ class BdonClient:
             logger.info("谱面站重新生成过 %s，重新下载它的清单", key)
         return outdated
 
-    def asset(self, name: str) -> bytes:
+    def asset(self, name: str, *, size: int | None = None, stored: int | None = None) -> bytes:
         """按内容命名的资源文件（``assets/<sha256>.<扩展名>``），下载后校验，有缓存。"""
+        if name.endswith(".json.gz") and _valid_score_asset(name, size, stored):
+            # 与未压缩版共享缓存，文件名保留原文的 SHA-256。
+            return self._cached(
+                name.removesuffix(".gz"), self.base + name, asset=name,
+                decode=lambda raw: _decode_score(raw, size, stored),
+            )
         if not re.fullmatch(r"assets/[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+", name):
             raise ValueError("资源文件名无效")
         return self._cached(name, self.base + name, asset=name)
@@ -328,11 +371,11 @@ class BdonClient:
             raise ChartNotFound(f"{music_id}_{difficulty} 的清单中没有谱面文件")
         entry = files[keys[0]]
         if "asset" in entry:
-            return self.asset(entry["asset"])
+            return self.asset(entry["asset"], size=entry.get("size"), stored=entry.get("stored"))
         if "parts" in entry:
             chunks = []
-            for part_key, asset, size in entry["parts"]:
-                raw = self.asset(asset)
+            for part_key, asset, size, *stored in entry["parts"]:
+                raw = self.asset(asset, size=size, stored=stored[0] if stored else None)
                 if len(raw) != size:
                     raise ValueError(f"{asset} 大小 {len(raw)} 与清单 {size} 不符")
                 chunks.append(json.dumps(part_key).encode() + b":" + raw)
@@ -371,7 +414,11 @@ class BdonClient:
         difficulty = difficulty.lower()
         if difficulty not in DIFFICULTIES:
             raise ValueError(f"未知难度 {difficulty}")
-        return parse_live_score(self.notes_raw(music_id, difficulty), music_id, difficulty, title)
+        data = self.notes_raw(music_id, difficulty)
+        try:
+            return parse_live_score(data, music_id, difficulty, title)
+        except (KeyError, TypeError, AttributeError, IndexError) as e:
+            raise ChartFormatError(f"谱面字段缺失或格式错误：{e}") from e
 
     # —— 封面 ——
 

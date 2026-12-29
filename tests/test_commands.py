@@ -64,6 +64,17 @@ def test_partial_run_error(monkeypatch):
     assert events == ["error"]
 
 
+def test_run_skips_arena_maintenance_during_launch(monkeypatch, caplog):
+    def maintenance(self):
+        raise runner.ArenaMaintenance("激奏舞台维护中")
+
+    monkeypatch.setattr(Nav, "ensure_in_game", maintenance)
+    with caplog.at_level("INFO"):
+        calls, code = fake_run(monkeypatch, launched=True, arena=True)
+    assert code == 0 and calls == ["launch", "open"]
+    assert "跳过本次激奏舞台" in caplog.text
+
+
 def test_run_launches_game_first(monkeypatch):
     """游戏没在运行时 run 先启动它，等进了游戏再开始循环（#46）。"""
     calls, code = fake_run(monkeypatch, launched=True, verbose=1)

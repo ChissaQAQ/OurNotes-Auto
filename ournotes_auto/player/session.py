@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -174,7 +175,8 @@ class PlaySession:
         plan, tracker = self.prepare(chart, retry)
         self.last_fps = None
         try:
-            sync = tracker.wait(self.source, stop)
+            with getattr(self.source, "measure_sync", nullcontext)():
+                sync = tracker.wait(self.source, stop)
         except SyncTimeout:
             if self.cfg.play.sync.record_frames:
                 self._dump(tracker, chart, None)

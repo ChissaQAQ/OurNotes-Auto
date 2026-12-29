@@ -59,11 +59,21 @@ from ..device.base import FrameSource
 from ..humanize import Humanizer
 from ..player.guard import load_template, pause_visible
 from ..records import Chore, RecordStore, game_day
-from ..result_reader import OcrItem, ResultCounts, merge, parse_int, parse_totals
-from ..runner import GameDateChanged, GameUpdateRequired, LbExhausted, NavigationError, ScreenFrozen, ServerMaintenance, SongLabel
+from ..result_reader import OcrItem, ResultCounts, find_labels, merge, parse_int, parse_totals
+from ..runner import (
+    ArenaMaintenance,
+    GameDateChanged,
+    GameUpdateRequired,
+    LbExhausted,
+    NavigationError,
+    ScreenFrozen,
+    ServerMaintenance,
+    SongLabel,
+)
 from .jacket import JacketMatcher, crop_jacket
 from .ocr import MaaOcr
 from .screens import (
+    ARENA_MAINTENANCE_HOME_ROI,
     BOTTOM_LEFT_ROI,
     CHECKIN_REWARD_MODES,
     CHECKIN_REWARDS,
@@ -83,6 +93,7 @@ from .screens import (
     RECOVER_BLOCK,
     RELOGIN_SCREENS,
     RESULT_COMBO_ROI,
+    RESULT_ROW_Y,
     RESULT_SCORE_ROI,
     RESULT_TOTAL_VARIANTS,
     SKIP_ALL_CHECK,
@@ -199,6 +210,7 @@ BTN_FREE_LIVE = (872, 350)  # 演出首页：自由演出
 TAP_LIVE_END = (640, 650)
 BTN_TO_TITLE = (640, 572)  # 日期变更：前往标题画面；连接失败：返回标题画面
 BTN_MAINTENANCE_TO_TITLE = (640, 652)  # 服务器维护中：返回标题画面
+BTN_ARENA_MAINTENANCE_HOME = (640, 651)  # 功能维护中：返回主页
 # 数据下载：左取消右 OK，OK 只在右半边找
 BTN_DOWNLOAD_OK = (782, 655)
 DOWNLOAD_OK_ROI: Rect = (660, 620, 250, 70)
@@ -245,6 +257,15 @@ RESTART_RESET_S = 12.0  # 登录后主界面可能只闪一下，等确认恢复
 # 读结算页之前最多点掉这么多次弹窗。每周第 5 天的第一局最多：达成奖励列表、「已完成演出打卡！」、
 # 「演出打卡奖励」（没有预选时先选奖励再点 OK）、又一次「已完成演出打卡！」，有的要点两下才关掉（#132）
 RESULT_POPUP_TAPS = 12
+# 首次确认结算页后，再读时只需要标题、五行标签、FAST/SLOW 表头、连击和下一步。
+# 数字表另按当前帧识别，不能把动画中的数字随这些文字一起缓存。
+RESULT_REGIONS: tuple[Rect, ...] = (
+    (45, 9, 230, 65), (633, 364, 162, 213), (865, 342, 179, 34), (1032, 510, 208, 61), (947, 622, 286, 82),
+)
+# 功能维护页的标题、正文、时间区间、返回主页。
+ARENA_MAINTENANCE_REGIONS: tuple[Rect, ...] = (
+    (515, 20, 250, 56), (577, 148, 560, 54), (575, 286, 570, 47), (564, 622, 152, 62),
+)
 CHECKIN_TAPS = 3  # 单选按钮最大尝试次数
 CHECKIN_OK_TEXT_ROI: Rect = (615, 647, 50, 27)  # 「OK」文字区域，禁用时文字是灰色的
 CHECKIN_FORGET_S = 60.0  # 离上次看到「演出打卡奖励」这么久之后再看到，算新的一次（一周才弹一次）
@@ -312,6 +333,15 @@ class _Recovery:
             self.panel, self.panel_since = panel, now
         if close is None or self.close is None or math.dist(close, self.close) > 12:
             self.close, self.close_since = close, now
+
+
+def _near_color(frame: np.ndarray, x: int, y: int, bgr: tuple[int, int, int]) -> bool:
+    """固定布局的初筛。抽查小块的均色，转场、弹窗变暗、颜色不符时走整屏。"""
+    h, w = frame.shape[:2]
+    cx, cy = round(x * w / DESIGN_W), round(y * h / DESIGN_H)
+    r = max(1, round(3 * w / DESIGN_W))
+    mean = cv2.mean(frame[cy - r:cy + r, cx - r:cx + r])
+    return all(abs(v - want) <= 20 for v, want in zip(mean, bgr))
 
 
 def _close_crosses(frame: np.ndarray, rect: Rect) -> Iterator[tuple[int, int]]:
@@ -561,22 +591,76 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             self._jackets = None
             return None
 
-    def look(self, still_ok: bool = False, blocking_ok: bool = False) -> tuple[Screen, list[OcrItem]]:
+    def _fixed_screen(self, frame: np.ndarray, result_check: bool) -> tuple[Screen, list[OcrItem]] | None:
+        """只在已知布局上合并识别。任一关键位置不符，就在同一帧按完整流程检查弹窗。"""
+        if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] != 3:
+            return None
+        if not hasattr(self.ocr, "read_regions"):
+            return None
+        if result_check and self.last_screen is Screen.RESULT:
+            # 灰色奖励按钮、蓝色下一步和表格中部应同时可见。
+            if not (
+                _near_color(frame, 733, 650, (222, 195, 190))
+                and _near_color(frame, 1179, 653, (247, 166, 126))
+                and _near_color(frame, 812, 466, (73, 46, 45))
+            ):
+                return None
+            items = self.ocr.read_regions(frame, RESULT_REGIONS)
+            self._check_stop()
+            if not items or classify(items) is not Screen.RESULT or not next_button(items):
+                return None
+            labels = find_labels(items)
+            if "combo" not in labels or any(
+                j not in labels or abs(labels[j].cy - y) > 8 for j, y in RESULT_ROW_Y.items()
+            ):
+                return None
+            # 表头漏字会导致重复点击 ⇄，必须让两列文字和蓝色 FAST 底色相互印证。
+            fast, slow = bool(find(items, "FAST")), bool(find(items, "SLOW"))
+            header = (255, 169, 0) if fast else (74, 69, 65)
+            if fast == slow and _near_color(frame, 885, 352, header):
+                return Screen.RESULT, items
+        elif (
+            self.cfg.loop.arena
+            and _near_color(frame, 555, 665, (240, 218, 215))
+            and _near_color(frame, 1103, 268, (114, 68, 67))
+        ):
+            items = self.ocr.read_regions(frame, ARENA_MAINTENANCE_REGIONS)
+            self._check_stop()
+            if (
+                items and classify(items) is Screen.ARENA_MAINTENANCE
+                and find(items, "功能维护中", exact=True)
+                and find(items, "返回主页", ARENA_MAINTENANCE_HOME_ROI, exact=True)
+                and " ~ " in (maintenance_period(items) or "")
+            ):
+                return Screen.ARENA_MAINTENANCE, items
+        return None
+
+    def look(
+        self, still_ok: bool = False, blocking_ok: bool = False, *, result_check: bool = False,
+    ) -> tuple[Screen, list[OcrItem]]:
         """截图并判断画面。``still_ok``：画面长时间不动也正常（等结算时歌可能还在放），不按 FROZEN_S 判断卡住。
 
-        看到服务器维护页时抛 :class:`ServerMaintenance`（开服之前什么都做不了），要求更新游戏时抛
+        看到服务器维护页时抛 :class:`ServerMaintenance`（开服之前什么都做不了），激奏舞台任务遇到单项维护时
+        点返回主页并抛 :class:`ArenaMaintenance`，要求更新游戏时抛
         :class:`GameUpdateRequired`（要玩家自己去更新），``blocking_ok`` 时照常返回。
         """
         self._check_stop()
         frame, _ = self.source.grab()
         self._check_stop()
         self._frame = frame
-        items = self._items = self.ocr.read(frame)
-        self._check_stop()
-        screen = classify(items)
+        fixed = None if blocking_ok else self._fixed_screen(frame, result_check)
+        if fixed is None:
+            items = self.ocr.read(frame)
+            self._check_stop()
+            screen = classify(items)
+        else:
+            screen, items = fixed
+        self._items = items
         # 宣传图文案可能被当成其他页面的标题或按钮，优先按图形识别，保留维护和强制更新提示。
         self._promo_close = None
-        if isinstance(frame, np.ndarray) and screen not in (Screen.MAINTENANCE, Screen.UPDATE_REQUIRED):
+        if isinstance(frame, np.ndarray) and screen not in (
+            Screen.MAINTENANCE, Screen.ARENA_MAINTENANCE, Screen.UPDATE_REQUIRED
+        ):
             self._promo_close = event_promo_close(frame)
             if self._promo_close is not None:
                 screen = Screen.EVENT_PROMO
@@ -618,6 +702,10 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         if screen is Screen.MAINTENANCE and not blocking_ok:
             period = maintenance_period(items)
             raise ServerMaintenance(f"服务器维护中{f'（维护时间 {period}）' if period else ''}")
+        if screen is Screen.ARENA_MAINTENANCE and self.cfg.loop.arena and not blocking_ok:
+            period = maintenance_period(items)
+            self._leave_arena_maintenance(items)
+            raise ArenaMaintenance(f"激奏舞台维护中{f'（维护时间 {period}）' if period else ''}")
         if screen is Screen.UPDATE_REQUIRED and not blocking_ok:
             raise self._fail("游戏有新版本，请先手动更新游戏（到应用商店下载最新版本）", GameUpdateRequired)
         if screen not in (Screen.TITLE, Screen.UNKNOWN):
@@ -861,10 +949,15 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         path = self._save_navigation_shot(self.last_screen.name.lower())
         return error(f"{message}（画面：{self.last_screen}{f'，截图 {path}' if path else ''}）")
 
+    def _leave_arena_maintenance(self, items: list[OcrItem]) -> None:
+        self.tap(self._button(items, "返回主页", BTN_ARENA_MAINTENANCE_HOME, ARENA_MAINTENANCE_HOME_ROI), "返回主页")
+
     def _common_step(self, screen: Screen, items: list[OcrItem]) -> bool:
         """与目标无关的通用处理（关弹窗、翻页），做了操作返回 True。"""
         if screen is Screen.LIVE_END:
             self.tap(TAP_LIVE_END, "LIVE CLEAR")
+        elif screen is Screen.ARENA_MAINTENANCE:
+            self._leave_arena_maintenance(items)  # 其他任务遇到上次留下的弹窗，返回主页后照常继续
         elif screen is Screen.EVENT_PROMO and self._promo_close is not None:
             self.tap(self._promo_close, "关闭活动宣传弹窗")
         elif screen in (Screen.ACHIEVEMENT, Screen.POPUP):
@@ -2094,16 +2187,39 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         """重新识别结算页。首次达成连击/评级奖励、最高分评级提升、演出打卡等会在结算页出现约 1s 后弹窗，先关掉
         （最多点 RESULT_POPUP_TAPS 次）。"""
         for _ in range(RESULT_POPUP_TAPS):
-            screen, items = self.look()
+            screen, items = self.look(result_check=True)
             if screen not in RESULT_POPUPS:
                 return items
             self._common_step(screen, items)
             self._sleep(self.settle_s)
         raise self._fail("关不掉结算页上的弹窗")
 
-    def _read_cells(self, items: list[OcrItem], timing: bool, variant=(0, 0, 0, 0)) -> dict[str, list[int]] | None:
+    def _read_cells(
+        self, items: list[OcrItem], timing: bool, variant=(0, 0, 0, 0), *,
+        expected_total: int | None = None, totals: dict[str, list[int]] | None = None,
+    ) -> dict[str, list[int]] | None:
+        cells = result_cells(items, timing, variant)
+        # 只对能核对的表格尝试批量读取。换框重试仍按原来的单行模型逐格读。
+        can_verify = totals is not None if timing else expected_total is not None
+        if not any(variant) and can_verify and hasattr(self.ocr, "read_regions"):
+            self._check_stop()
+            columns = 2 if timing else 1
+            rois = [roi for row in cells.values() for roi in row]
+            batch = self.ocr.read_regions(self._frame, rois, digit_columns=columns)
+            self._check_stop()
+            if batch and len(batch) == len(rois) and all(it.text.isdecimal() for it in batch):
+                nums = [int(it.text) for it in batch]
+                rows = {j: nums[i * columns:(i + 1) * columns] for i, j in enumerate(cells)}
+                if not timing and sum(nums) == expected_total:
+                    return rows
+                if timing and totals is not None and all(
+                    sum(row) <= totals[j][0] if j in ("perfect", "miss") else sum(row) == totals[j][0]
+                    for j, row in rows.items()
+                ):
+                    return rows
+            logger.debug("结算%s批量读数未通过核对，逐格重读", "分列" if timing else "总数")
         rows = {}
-        for j, rois in result_cells(items, timing, variant).items():
+        for j, rois in cells.items():
             nums = []
             for roi in rois:
                 self._check_stop()
@@ -2117,7 +2233,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         """判定总数：依次换几种框法，取第一个五项之和等于谱面音符数的；都对不上时用第一个读出来的。"""
         fallback = None
         for variant in RESULT_TOTAL_VARIANTS:
-            rows = self._read_cells(items, False, variant)
+            rows = self._read_cells(items, False, variant, expected_total=expected_total)
             if rows is None:
                 continue
             if expected_total is None or sum(v[0] for v in rows.values()) == expected_total:
@@ -2126,6 +2242,9 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         return fallback
 
     def _read_result_page(self, items: list[OcrItem], expected_total: int | None = None) -> ResultCounts:
+        started = time.monotonic()
+        if isinstance(self.ocr, MaaOcr) and isinstance(self._frame, np.ndarray):
+            self.ocr.remember_regions(self._frame, RESULT_REGIONS, items)
         totals = self._stable_read(lambda its: self._read_totals(its, expected_total), items)
         if totals is None:
             raise self._fail("结算页判定数读取失败")
@@ -2140,11 +2259,16 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         slow: dict[str, int] = {}
         for _ in range(4):
             self.tap(BTN_TOGGLE_TIMING, "⇄")
-            self._sleep(1.2)
+            # 动画短时读到 FAST 就开始核对两帧，慢设备仍给足 1.2 秒再确认，不能提前点第二次。
+            deadline = time.monotonic() + 1.2
+            self._sleep(0.35)
             items = self._result_items()
             if find(items, "FAST") is None:
-                continue
-            got = self._stable_read(lambda its: self._read_cells(its, timing=True), items, tries=5)
+                self._sleep(max(0.0, deadline - time.monotonic()))
+                items = self._result_items()
+                if find(items, "FAST") is None:
+                    continue
+            got = self._stable_read(lambda its: self._read_cells(its, timing=True, totals=totals), items, tries=5)
             if got is not None:
                 fast = {j: v[0] for j, v in got.items()}
                 slow = {j: v[1] for j, v in got.items()}
@@ -2160,7 +2284,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             combo = page_combo
         counts = ResultCounts({j: v[0] for j, v in totals.items()}, {}, {}, score, combo)
         rc = merge(counts, fast, slow)
-        logger.debug("结算分列 FAST %s，SLOW %s", rc.fast, rc.slow)
+        logger.debug("结算分列 FAST %s，SLOW %s（读数 %.0fms）", rc.fast, rc.slow, (time.monotonic() - started) * 1000)
         if len(rc.fast) < len(fast):
             logger.warning("FAST/SLOW 读数与总数矛盾，已丢弃：总数 %s，FAST %s，SLOW %s", counts.counts, fast, slow)
             self.save_debug("result_timing")

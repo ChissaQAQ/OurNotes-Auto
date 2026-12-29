@@ -12,6 +12,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from time import perf_counter
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 from . import notify, sysmem
@@ -102,6 +103,10 @@ class ArenaNoMatch(NavigationError):
 
 class ServerMaintenance(NavigationError):
     """游戏显示服务器维护页：开服之前什么都做不了。"""
+
+
+class ArenaMaintenance(NavigationError):
+    """仅激奏舞台在维护，跳过当前任务，其他任务可以照常运行。"""
 
 
 class LbExhausted(Exception):
@@ -303,6 +308,8 @@ class RunStats:
         no_match = f"；没匹配到对局 {self.no_match} 次{'，提前结束' if self.unmatched else ''}" if self.no_match else ""
         capped = "；到了每日演奏上限，提前结束" if self.capped else ""
         end = f"，{self.reason}，停止" if self.reason and self.failed else ""
+        if self.reason == "激奏舞台维护":
+            end = "，激奏舞台维护中，提前结束"
         return f"共演奏 {self.plays} 局：FC {self.full_combo}，AP {self.all_perfect}，失败 {self.failures}{skips}{no_match}{capped}{end}"
 
 
@@ -338,6 +345,46 @@ class FrameRateWatch:
     def restarted(self) -> None:
         self._recent.clear()
         self._restarted = True
+
+
+class _RoundTiming:
+    """按实际经过的阶段记一行调试日志。计时包含游戏等待，不在发触控时写日志。"""
+
+    def __init__(self, nav: Navigator):
+        self._enabled = logger.isEnabledFor(logging.DEBUG)
+        if not self._enabled:
+            return
+        self._ocr = getattr(getattr(nav, "ocr", None), "counters", None)
+        self._before = self._counts()
+        self._stage = "选曲准备"
+        self._last = perf_counter()
+        self._parts: list[str] = []
+
+    def _counts(self):
+        if callable(self._ocr):
+            try:
+                pages, lines, hits, seconds = self._ocr()
+                return int(pages), int(lines), int(hits), float(seconds)
+            except Exception:  # noqa: BLE001 - 可选的诊断不能盖住停止请求或本局原来的异常
+                return None
+        return None
+
+    def enter(self, stage: str) -> None:
+        if not self._enabled:
+            return
+        now = perf_counter()
+        self._parts.append(f"{self._stage} {(now - self._last) * 1000:.0f}ms")
+        self._stage, self._last = stage, now
+
+    def report(self) -> None:
+        if not self._enabled:
+            return
+        self.enter("")
+        after = self._counts()
+        if self._before is not None and after is not None:
+            pages, lines, hits, seconds = (a - b for a, b in zip(after, self._before))
+            self._parts.append(f"OCR 检测 {pages} 次/单行 {lines} 次/复用 {hits} 次，识别 {seconds * 1000:.0f}ms")
+        logger.debug("本局耗时（含等待）：%s", "，".join(self._parts))
 
 
 class Runner:
@@ -424,10 +471,24 @@ class Runner:
             return "auto"  # 挂机消耗 0：有 LB 就消耗，用完消耗 0 接着打，不等
         return "stop" if lc.until_lb_empty or lc.wait_lb else "zero"
 
+    def _load_chart(self, song: Song, diff: str) -> Chart:
+        """谱面格式或校验出错时走本局失败处理。多人模式还要等对局结束。"""
+        try:
+            return self.client.chart(song.music_id, diff, song.display_title())
+        except ValueError as e:
+            raise NavigationError(f"谱面 {song.music_id}_{diff} 无效：{e}") from e
+
     def play_once(self) -> PlayResult | None:
+        timing = _RoundTiming(self.nav)
+        try:
+            return self._play_once(timing)
+        finally:
+            timing.report()
+
+    def _play_once(self, timing: _RoundTiming) -> PlayResult | None:
         self.nav.ensure_band_confirm(self.source.difficulty)
         if self.cfg.loop.multiplayer:
-            return self._play_arena()
+            return self._play_arena(timing)
         lb_short = self._lb_short()
         if self.cfg.loop.use_skip and not (self.cfg.loop.challenge or self.cfg.loop.trial):
             # 先用跳过次数消耗 LB，用完了再演奏（跳过的是当前选中的歌）
@@ -440,8 +501,9 @@ class Runner:
         song, diff = self._identify()
         level = song.level(diff)
         self._status("play", f"{song.display_title()} · {diff.upper()}{f' {level}' if level else ''}")
+        timing.enter("读谱")
         try:
-            chart = self.client.chart(song.music_id, diff, song.display_title())
+            chart = self._load_chart(song, diff)
         except ChartNotFound as e:
             self.source.done(song, diff, None, playable=False)
             raise NavigationError(f"谱面站没有 {song.music_id}_{diff}") from e
@@ -449,16 +511,20 @@ class Runner:
             # 谱面站一时连不上：算这局失败，下一局再试（连续失败够多才停）
             raise NavigationError(str(e)) from e
         self.session.learned_offset_ms = self.store.learned_offset_ms + self._chart_offset(chart)
+        timing.enter("进入演出")
         self.nav.start_live(lb_short)
+        timing.enter("同步及演奏")
         outcome = self._play(chart)
+        timing.enter("等待和读取结算")
         counts = self.nav.read_result(chart.judged_count or None)
+        timing.enter("记录和统计")
         # 先记下这一局再离开结算页：离开时出错（如遇到没见过的结算页）也不丢记录
         result = None if outcome is None else self._record(outcome, counts)
         self.source.done(song, diff, result)
-        self._finish(result)
+        self._finish(result, timing)
         return result
 
-    def _play_arena(self) -> PlayResult | None:
+    def _play_arena(self, timing: _RoundTiming) -> PlayResult | None:
         """激奏舞台一局：开始匹配，在难度选择页认歌、取谱面，准备完毕后演奏，结算后记下乐队、名次、段位分和判定数
         （``arena.jsonl``）。认不出歌、谱面站没有谱面时这局不演奏，照样走完（对局开始后退不出去）；
         演奏中没有暂停，同步失败也不能重试，等歌放完。"""
@@ -474,6 +540,7 @@ class Runner:
         else:
             logger.info("激奏舞台：开始匹配（乐队 %s）", band or "认不出")
         self._status("match", band or "")
+        timing.enter("匹配")
         started = self.clock()
         try:
             label = self.nav.start_arena(self._lb_short())
@@ -484,10 +551,11 @@ class Runner:
         self._no_match_since = None
         diff = self.source.difficulty  # 设定的难度（默认 EXPERT，#134）
         song = chart = None
+        timing.enter("认歌和读谱")
         try:
             song, basis = identify_song(self.catalog, label, diff)
             logger.info("曲目：%s（%d，%s，%s）", song.display_title(), song.music_id, diff, basis)
-            chart = self.client.chart(song.music_id, diff, song.display_title())
+            chart = self._load_chart(song, diff)
         except ChartNotFound:
             logger.error("谱面站没有 %d_%s，本局不演奏", song.music_id, diff)
         except (NavigationError, ConnectionError) as e:
@@ -497,9 +565,13 @@ class Runner:
         self._status("play", f"{title} · {diff.upper()}{f' {level}' if level else ''}")
         if chart is not None:
             self.session.learned_offset_ms = self.store.learned_offset_ms + self._chart_offset(chart)
+        timing.enter("进入演出")
         self.nav.arena_ready()
+        timing.enter("同步及演奏")
         outcome = None if chart is None else self._play(chart)
+        timing.enter("等待和读取结算")
         arena = self.nav.read_arena_result((chart.judged_count or None) if chart else None)
+        timing.enter("记录和统计")
         rc = arena.counts
         result = None if outcome is None or rc is None else self._record(outcome, rc)
         if self.cfg.loop.arena:
@@ -519,10 +591,10 @@ class Runner:
                 )
             )
         self.source.done(song, diff, result)
-        self._finish(result)
+        self._finish(result, timing)
         return result
 
-    def _finish(self, result: PlayResult | None) -> None:
+    def _finish(self, result: PlayResult | None, timing: _RoundTiming) -> None:
         """一局记完之后：计数，离开结算页。"""
         if result is not None:
             self._abnormal_restarted = False
@@ -533,6 +605,7 @@ class Runner:
             self._maintenance_over()  # 维护后重新登录出了别的问题、下一局的导航自己进了游戏
         self._log_memory()
         if not self.stop.is_set():
+            timing.enter("离开结算")
             self.nav.leave_result()
 
     def _log_memory(self) -> None:
@@ -720,7 +793,7 @@ class Runner:
         self._status("select")
         try:
             more = self.source.advance(self.nav, first)
-        except (ScreenFrozen, ServerMaintenance):
+        except (ScreenFrozen, ServerMaintenance, ArenaMaintenance):
             raise
         except (NavigationError, TimeoutError) as e:
             if self.stop.is_set():
@@ -1128,6 +1201,10 @@ class Runner:
                     result = self.play_once()
                 finally:
                     self._count_play(self.clock() - started)
+            except ArenaMaintenance as e:
+                logger.info("%s，跳过本次激奏舞台", e)
+                self.stats.reason = "激奏舞台维护"
+                break
             except ServerMaintenance as e:
                 # 挂机等到开服接着挂（这局没开始或中途被打断，不算失败；之后照常换歌）；其他任务直接失败
                 if not lc.wait_lb:

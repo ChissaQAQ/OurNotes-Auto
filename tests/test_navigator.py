@@ -39,6 +39,7 @@ from ournotes_auto.nav.song_select import BTN_DIFFICULTY
 from ournotes_auto.records import RecordStore, game_day
 from ournotes_auto.result_reader import OcrItem
 from ournotes_auto.runner import (
+    ArenaMaintenance,
     ArenaMissed,
     ArenaNoMatch,
     CpExhausted,
@@ -108,6 +109,7 @@ TRANSITIONS = {
     "daily_pass_pt": [((640, 546), "home")],  # 当作没见过、只有 OK 的弹窗
     "birthday": [((1213, 36), "home")],  # 右上角「跳过」
     "arena_result": [((640, 660), "result")],  # 激奏舞台结果弹窗（后面的排名页略过）
+    "arena_maintenance": [((640, 651), "home")],
     "arena_tier_up": [((640, 600), "arena_tier_reward")],  # 升到新段位：点上面的乐队标志没反应
     "arena_tier_reward": [((640, 658), "home")],
 }
@@ -238,6 +240,75 @@ def test_stop_during_result_cell_no_remaining_ocr_or_taps():
     assert len(reads) == 1 and not game.taps
 
 
+def test_stop_during_result_batch_no_fallback_or_taps():
+    game = FakeGame("result")
+    nav = make_nav(game, game, game)
+
+    def stop_on_batch(*args, **kwargs):
+        nav.stop.set()
+        return None
+
+    game.read_regions = stop_on_batch
+    game.read_text = lambda *args: pytest.fail("停止后不应逐格重试")
+    with pytest.raises(NavigationError, match="已停止"):
+        nav.read_result(expected_total=342)
+    assert not game.taps
+
+
+@pytest.mark.parametrize("problem", ["none", "missing", "wrong_total", "perfect", "great", "miss", "unknown_total"])
+def test_result_batch_verifies_both_tables_and_falls_back_on_same_frame(problem):
+    game = FakeGame("result")
+    nav = make_nav(game, game, game)
+    singles = []
+    batches = []
+    single = game.read_text
+
+    def read_one(frame, roi):
+        if roi[1] > 300 and roi[0] < 1100:
+            singles.append(frame)
+        return single(frame, roi)
+
+    def batch(frame, rois, digit_columns):
+        batches.append((frame, digit_columns))
+        if problem == "missing":
+            return None
+        values = [single(frame, roi) for roi in rois]
+        if problem == "wrong_total" and frame == "result":
+            values[0] = "34"
+        if frame == "result_timing" and problem in TIMING:
+            values[2 * list(TIMING).index(problem)] = "999"
+        return [OcrItem(*roi, v) for roi, v in zip(rois, values)]
+
+    game.read_regions = batch
+    game.read_text = read_one
+    rc = nav.read_result(expected_total=None if problem == "unknown_total" else 342)
+    assert rc.counts == TOTALS
+    assert rc.fast == {j: v[0] for j, v in TIMING.items()}
+    assert rc.slow == {j: v[1] for j, v in TIMING.items()}
+    assert singles.count("result") == (10 if problem in ("wrong_total", "missing", "unknown_total") else 0)
+    assert singles.count("result_timing") == (20 if problem in ("missing", "perfect", "great", "miss") else 0)
+    assert batches.count(("result", 1)) == (0 if problem == "unknown_total" else 2)
+    assert batches.count(("result_timing", 2)) == 2
+    assert len(game.taps) == 1
+
+
+def test_result_batch_still_waits_for_two_equal_frames():
+    game = FakeGame("result")
+    nav = make_nav(game, game, game)
+    totals = iter(([342, 0, 0, 0, 0], [340, 2, 0, 0, 0], [340, 2, 0, 0, 0]))
+    frames = []
+
+    def batch(frame, rois, digit_columns):
+        frames.append(frame)
+        values = next(totals) if digit_columns == 1 else [game.read_text(frame, roi) for roi in rois]
+        return [OcrItem(*roi, str(v)) for roi, v in zip(rois, values)]
+
+    game.read_regions = batch
+    assert nav.read_result(expected_total=342).counts == TOTALS
+    assert frames == ["result"] * 3 + ["result_timing"] * 2
+    assert len(game.taps) == 1
+
+
 def test_read_result_and_leave():
     game = FakeGame("live_clear")
     nav = make_nav(game, game, game)
@@ -250,6 +321,39 @@ def test_read_result_and_leave():
     assert game.state == "result_timing"  # ⇄ 只点了一次
     nav.leave_result()
     assert game.state == "song_select"
+
+
+@pytest.mark.parametrize("delay", [0, 0.8])
+def test_timing_toggle_waits_for_fast_without_toggling_back(monkeypatch, delay):
+    """快设备提前读，慢设备第二次确认表头；两种情况都只点一次，取两帧一致的数字。"""
+    now = [0.0]
+    monkeypatch.setattr(navigator.time, "monotonic", lambda: now[0])
+
+    def sleep(s):
+        now[0] += s
+
+    class DelayedTiming(FakeGame):
+        switched = None
+        reads = 0
+
+        def tap(self, x, y):
+            super().tap(x, y)
+            self.switched = now[0]
+
+        def grab(self):
+            if self.switched is not None:
+                if now[0] - self.switched < delay:
+                    return "result", 0.0
+                self.reads += 1
+            return super().grab()
+
+    game = DelayedTiming("result")
+    nav = make_nav(game, game, game)
+    nav._sleep = sleep
+    rc = nav.read_result()
+    assert len(game.taps) == 1 and game.reads >= 2
+    assert rc.fast == {j: v[0] for j, v in TIMING.items()}
+    assert now[0] - game.switched == pytest.approx((1.2 if delay else 0.35) + 0.4)
 
 
 class ArenaResultGame(FakeGame):
@@ -2726,6 +2830,54 @@ def test_connect_errors_reset_in_game(state):
     assert nav._connect_errors == 0
 
 
+def test_arena_maintenance_returns_home_without_reentering(monkeypatch):
+    monkeypatch.setitem(TRANSITIONS, "live_top", [((1141, 349), "arena_maintenance")])
+    game = FakeGame("live_top")
+    nav = make_nav(game, game, game, arena=True)
+    with pytest.raises(ArenaMaintenance, match="2026/12/28 14:00 ~ 2026/12/29 14:00"):
+        nav.ensure_band_confirm()
+    assert game.state == "home" and [s for s, _ in game.taps] == ["live_top", "arena_maintenance"]
+    assert nav._restarts == 0
+
+
+def test_arena_maintenance_during_matching(monkeypatch):
+    monkeypatch.setitem(TRANSITIONS, "arena_top", [((1140, 640), "arena_maintenance")])
+    game = FakeGame("arena_top")
+    nav = make_nav(game, game, game, arena=True)
+    with pytest.raises(ArenaMaintenance):
+        nav.start_arena()
+    assert game.state == "home" and [s for s, _ in game.taps] == ["arena_top", "arena_maintenance"]
+
+
+def test_arena_maintenance_while_waiting_for_result():
+    game = FakeGame("arena_maintenance")
+    nav = make_nav(game, game, game, arena=True)
+    with pytest.raises(ArenaMaintenance):
+        nav.read_arena_result()
+    assert game.state == "home" and len(game.taps) == 1
+
+
+def test_arena_maintenance_passive_look_and_server_maintenance_do_not_tap():
+    game = FakeGame("arena_maintenance")
+    nav = make_nav(game, game, game, arena=True)
+    assert nav.look(blocking_ok=True)[0] is Screen.ARENA_MAINTENANCE
+    game.state = "maintenance"
+    with pytest.raises(ServerMaintenance):
+        nav.look()
+    assert not game.taps
+
+
+@pytest.mark.parametrize("free_battle", [False, True])
+def test_other_tasks_close_leftover_arena_maintenance(free_battle):
+    game = FakeGame("arena_maintenance")
+    cfg = Config()
+    cfg.loop.gekiso = free_battle
+    nav = GameNavigator(cfg, game, game, game, settle_s=0)
+    nav._sleep = lambda _: None
+    nav.go_home()
+    assert game.state == "home" and len(game.taps) == 1
+
+
 @pytest.mark.parametrize("call", ["ensure_band_confirm", "ensure_in_game", "go_home", "read_result"])
 def test_maintenance_fails_at_once(call):
     """服务器维护页：任何导航都立刻报错（什么都不点、不干等超时），错误里带上维护时间。"""
@@ -3866,6 +4018,98 @@ class ImageSource:
         w, h = self.size
         if math.dist((x * 1280 / w, y * 720 / h), (1212, 396)) < 30:
             self.index ^= 1
+
+
+@pytest.mark.parametrize("case", ["ok", "dim", "covered", "missing_next", "missing_row", "wrong_header", "popup", "stop"])
+def test_fixed_result_checks_layout_before_trusting_regions(case):
+    src = ImageSource("totals_ap", "timing_ap")
+    game = FakeGame("result")
+    nav = make_nav(src, src, game)
+    full, local = [], []
+
+    def read(frame):
+        full.append(frame)
+        return load_items("result" if len(full) == 1 else "achievement")
+
+    def regions(frame, rois):
+        local.append(frame)
+        assert rois == navigator.RESULT_REGIONS
+        if case == "stop":
+            nav.stop.set()
+            return None
+        items = load_items("result")
+        if case == "missing_next":
+            return [it for it in items if it.text != "下一步"]
+        if case == "missing_row":
+            return [it for it in items if it.text != "BAD"]
+        if case == "popup":
+            return items + load_items("achievement")
+        return items
+
+    game.read = read
+    game.read_regions = regions
+    # 从其他页面过来必须先用整屏确认。
+    assert nav.look(result_check=True)[0] is Screen.RESULT and not local
+    if case == "dim":
+        src.images[0] //= 2
+    elif case == "covered":
+        src.images[0][380:505, 430:860] = 220
+    elif case == "wrong_header":
+        src.index = 1  # 画面已有 FAST 底色，但局部 OCR 没读到表头
+    if case == "stop":
+        with pytest.raises(NavigationError, match="已停止"):
+            nav.look(result_check=True)
+        assert len(full) == 1
+        return
+    screen, _ = nav.look(result_check=True)
+    assert screen is (Screen.RESULT if case == "ok" else Screen.ACHIEVEMENT)
+    assert len(local) == (0 if case in ("dim", "covered") else 1)
+    assert len(full) == (1 if case == "ok" else 2)
+    if len(full) == 2:
+        assert full[-1] is src.images[src.index]
+
+
+@pytest.mark.parametrize("case", ["ok", "no_time", "no_button", "server", "passive", "other"])
+def test_fixed_arena_maintenance_requires_complete_evidence(case):
+    game = FakeGame("arena_maintenance")
+    nav = make_nav(game, game, game, arena=case != "other")
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    frame[660:670, 550:560] = (240, 218, 215)
+    frame[263:273, 1098:1108] = (114, 68, 67)
+    game.grab = lambda: (frame, 0.)
+    reads = []
+
+    def regions(image, rois):
+        reads.append("local")
+        assert image is frame and rois == navigator.ARENA_MAINTENANCE_REGIONS
+        items = load_items("arena_maintenance")
+        if case == "no_time":
+            return [it for it in items if "/" not in it.text]
+        if case == "no_button":
+            return [it for it in items if it.text != "返回主页"]
+        if case == "server":
+            return load_items("maintenance")
+        return items
+
+    def read(image):
+        reads.append("full")
+        assert image is frame
+        return load_items("maintenance" if case == "server" else "arena_maintenance")
+
+    game.read_regions = regions
+    game.read = read
+    if case in ("passive", "other"):
+        assert nav.look(blocking_ok=case == "passive")[0] is Screen.ARENA_MAINTENANCE
+        assert reads == ["full"] and not game.taps
+    elif case == "server":
+        with pytest.raises(ServerMaintenance):
+            nav.look()
+        assert reads == ["local", "full"] and not game.taps
+    else:
+        with pytest.raises(ArenaMaintenance, match="2026/12/29 14:00"):
+            nav.look()
+        assert reads == (["local"] if case == "ok" else ["local", "full"])
+        assert game.state == "home" and len(game.taps) == 1
 
 
 @needs_ocr

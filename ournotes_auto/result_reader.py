@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from functools import cached_property
 
 JUDGEMENTS = ("perfect", "great", "good", "bad", "miss")
 # OCR 常见误读：PERFECT 被背景遮挡成 PERFE、GREAT 读成 GRFAT 等，用前缀 + 编辑距离容错
@@ -37,6 +38,11 @@ class OcrItem:
     w: float
     h: float
     text: str
+
+    @cached_property
+    def compact(self) -> str:
+        """同一项会被许多画面规则反复比对。只在这条不可变的识别结果上缓存去空白的文字。"""
+        return "".join(self.text.split())
 
     @property
     def cy(self) -> float:
