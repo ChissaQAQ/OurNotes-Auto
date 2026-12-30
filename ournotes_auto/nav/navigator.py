@@ -65,10 +65,12 @@ from ..runner import (
     GameDateChanged,
     GameUpdateRequired,
     LbExhausted,
+    LiveNotStarted,
     NavigationError,
     ScreenFrozen,
     ServerMaintenance,
     SongLabel,
+    UnexpectedSkip,
 )
 from .jacket import JacketMatcher, crop_jacket
 from .ocr import MaaOcr
@@ -111,6 +113,7 @@ from .screens import (
     checkin_reward_dialog,
     checkin_reward_radio,
     classify,
+    event_points_close,
     find,
     lb_all_left,
     lb_all_used,
@@ -167,6 +170,7 @@ DESIGN_W, DESIGN_H = 1280, 720
 BTN_SONG_OK = (1163, 660)  # 乐曲选择：确定
 BTN_BACK = (164, 40)  # 左上角主页按钮（设置页点它回到主界面）
 BTN_LIVE_START = (1140, 648)
+LIVE_TRANSITION_RETRY_S = 6.0  # 慢帧时切换乐队确认、LB 和演出选项可能需要数秒
 BTN_OPTIONS_START = (782, 612)  # 演出前选项设置：演出
 BTN_OPTIONS_CANCEL = (499, 612)
 BTN_NEXT = (1088, 660)  # 结算：下一步
@@ -519,6 +523,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         self._match_failed_at = -ARENA_RETAP_S  # 上次点激奏舞台匹配失败弹窗「关闭」的时刻
         self._failed_like_at: float | None = None  # 开始看到像匹配失败、但认不出文字的弹窗的时刻
         self._options_since = 0.0  # 这次开始看到演出前选项设置的时刻（激奏舞台里等它自己过去）
+        self._entry_tapped_at = -math.inf
         self._ready_at = -ARENA_OPTIONS_TAP_S  # 激奏舞台上次点准备完毕的时刻（之后弹出的演出前选项设置点「演出」）
         self._band_templates: dict[str, tuple[np.ndarray, ...]] | None = None  # 激奏舞台首页的乐队标志
         self._arena_right_jackets: JacketMatcher | None = None  # 封面左侧被表情遮住时，只比较右侧
@@ -692,6 +697,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         else:
             self._failed_like_at = None
         if screen != self.last_screen:
+            self._entry_tapped_at = -math.inf
             self._trace.append(screen.name)
             logger.debug("画面：%s%s", screen, "（认不出文字，按位置猜的）" if guessed else "")
         self.prev_screen, self.last_screen = self.last_screen, screen
@@ -952,6 +958,16 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
     def _leave_arena_maintenance(self, items: list[OcrItem]) -> None:
         self.tap(self._button(items, "返回主页", BTN_ARENA_MAINTENANCE_HOME, ARENA_MAINTENANCE_HOME_ROI), "返回主页")
 
+    def _tap_entry(self, point: tuple[int, int], what: str) -> None:
+        """慢帧下同一页面可能持续多个识别周期，给上次点击留出切页时间。"""
+        if time.monotonic() - self._entry_tapped_at >= 3.0:
+            self.tap(point, what)
+            self._entry_tapped_at = time.monotonic()
+
+    def _close_unexpected_skip(self, items: list[OcrItem]) -> None:
+        # 只有 skip_live 可以确认消耗。即使开启跳过，其他流程也不能替它确认。
+        self._tap_entry(self._button(items, "关闭", BTN_SKIP_CLOSE, BOTTOM_LEFT_ROI), "关闭意外的确认跳过")
+
     def _common_step(self, screen: Screen, items: list[OcrItem]) -> bool:
         """与目标无关的通用处理（关弹窗、翻页），做了操作返回 True。"""
         if screen is Screen.LIVE_END:
@@ -961,7 +977,9 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         elif screen is Screen.EVENT_PROMO and self._promo_close is not None:
             self.tap(self._promo_close, "关闭活动宣传弹窗")
         elif screen in (Screen.ACHIEVEMENT, Screen.POPUP):
-            if close := trial_popup_close(items):
+            if close := event_points_close(items):
+                self.tap(center(close), "关闭全服活动进度")
+            elif close := trial_popup_close(items):
                 self.tap(center(close), "关闭试炼弹窗")
             elif find(items, "前往帮助"):  # 说明有好几页时「关闭」到最后一页才亮
                 self._help_step(items)
@@ -985,6 +1003,8 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         elif screen is Screen.RANK_UP:
             self._lb_empty_at = None
             self.tap(self._button(items, "OK", BTN_RANK_UP_OK), "OK")
+        elif screen is Screen.SKIP_CONFIRM:
+            self._close_unexpected_skip(items)
         elif screen is Screen.LB_SETTING:
             self.tap(BTN_LB_OK, "OK")  # 保持当前 LB 设置
         elif screen is Screen.CP_SETTING:
@@ -1018,13 +1038,13 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             # 重试只在 retry_live 里确认；别处看到说明演奏已经不管了，回到暂停菜单按上面终止
             self.tap(self._button(items, "取消", BTN_RETRY_CANCEL, RETRY_CANCEL_ROI), "取消")
         elif screen is Screen.HOME:
-            self.tap(BTN_HOME_LIVE, "演出")
+            self._tap_entry(BTN_HOME_LIVE, "演出")
         elif screen is Screen.LIVE_TOP:
             if self.challenge or self.trial:
                 return self._enter_challenge(items)
             if self.multiplayer:
                 return self._enter_arena(items)
-            self.tap(self._button(items, "自由演出", BTN_FREE_LIVE), "自由演出")
+            self._tap_entry(self._button(items, "自由演出", BTN_FREE_LIVE), "自由演出")
         elif screen in ARENA_SCREENS:
             return self._arena_step(screen, items)
         elif screen in self._foreign_screens:
@@ -1430,9 +1450,15 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                     logger.info("LB 用完了：消耗 0 接着打，恢复后再消耗")
         return self._lb_cost
 
+    def _idle_lb_short(self, held: int | None) -> bool:
+        """自动档挂机只在攒够最大常规消耗时开局或跳过。"""
+        return self.cfg.loop.wait_lb and self.cfg.game.lb_auto and (
+            held is None or held < self.effective_lb_cost(LB_MAX_COST)
+        )
+
     def _lb_auto_pick(self, lb_short: str) -> int:
         """``game.lb_auto``：按持有数自动选这一局的消耗（:func:`lb_auto_cost`），返回消耗。持有 0 个时 ``lb_short``
-        为 ``stop`` 就抛 :class:`LbExhausted`，否则消耗 0。
+        为 ``stop`` 就抛 :class:`LbExhausted`，否则消耗 0。挂机时不足最大常规消耗也要等。
 
         顶栏读到的持有数算出来的选择和现在的设置一样时不打开消耗设置弹窗；顶栏没读出来、读到 0（顶栏的字很小，
         用完前用弹窗核对）、还不知道最大能选几个、要用道具补充时打开弹窗，在弹窗上按持有数选。
@@ -1444,11 +1470,13 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             not bar
             or top is None
             or self._lb_cost is None
-            or (self._can_refill() and bar < top)
+            or ((self._can_refill() or self.cfg.loop.wait_lb) and bar < top)
             or lb_auto_cost(bar, top, self._lb_all_ok()) != (self._lb_cost, self._lb_all)
         ):
             before = (self._lb_cost, self._lb_all)
             held = self.set_lb_cost(None, refill=self._can_refill())
+            if self._idle_lb_short(held):
+                raise LbExhausted("LB 不够挂机一局")
             if (self._lb_cost, self._lb_all) != before:
                 if self._lb_all:
                     logger.info("LB 持有 %s 个：这局用「全部消耗」", "?" if held is None else held)
@@ -1529,6 +1557,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         pick = _LbPick()
         chosen: tuple[int, bool] | None = None
         confirmed_at = closed_at = None
+        wait_lb = False
         tapped: dict[Screen, float] = {}
         while time.monotonic() < deadline:
             self._sleep(0.5)
@@ -1536,6 +1565,8 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
             t = time.monotonic()
             if screen is Screen.BAND_CONFIRM:
                 if closed_at is not None:
+                    if wait_lb:
+                        raise LbExhausted("LB 不够挂机一局")
                     return False
                 if confirmed_at is not None:
                     if t - confirmed_at < 3:
@@ -1555,6 +1586,11 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                     closed_at = t
                     continue
                 if not self._lb_find_top(items, want, pick):
+                    continue
+                if want is None and held is not None and self._idle_lb_short(held):
+                    self.tap(self._button(items, "关闭", BTN_SKIP_CLOSE, BOTTOM_LEFT_ROI), "关闭")
+                    wait_lb = True
+                    closed_at = t
                     continue
                 picked = self._lb_pick_step(items, want, held, SKIP_ALL_CHECK, pick)
                 if picked is None:
@@ -1629,12 +1665,47 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         self._wait_for(self._lb_screen)
         recovers += 1
         refilled = want and self._can_refill() and self.set_lb_cost(None if auto_pick else want, refill=True)
-        if not refilled or recovers > 1:
+        if not refilled or recovers > 1 or (auto_pick and self._idle_lb_short(refilled)):
             if lb_short == "stop":
                 raise LbExhausted("LB 已用完")
             self._lb_empty_at = time.monotonic()
             self.set_lb_cost(0)
         return recovers
+
+    def _check_live_menu(self, screen: Screen, items: list[OcrItem]) -> None:
+        """只处理明确的演出前画面。加载、实际演奏和未知画面仍由原流程处理。"""
+        if screen is Screen.SKIP_CONFIRM:
+            self._close_unexpected_skip(items)
+            raise UnexpectedSkip("演出未开始，已请求关闭意外的确认跳过")
+        if screen in (
+            Screen.HOME, Screen.LIVE_TOP, Screen.LIVE_OPTIONS, Screen.LB_SETTING,
+            Screen.LB_RECOVER, Screen.LB_RECOVER_CONFIRM, Screen.CP_SETTING, *SONG_SCREENS,
+        ):
+            raise LiveNotStarted(f"当前在{screen}，不再等待本局结算")
+
+    def _start_from_options(self, items: list[OcrItem]) -> None:
+        self._check_speed(items)
+        # 只取弹窗内的按钮，避免转场中读到背景的「演出」。
+        self.tap(self._button(items, "演出", BTN_OPTIONS_START, (670, 582, 225, 51)), "演出")
+        deadline = time.monotonic() + LIVE_TRANSITION_RETRY_S
+        checked_transition = False
+        while True:
+            self._sleep(0.25)
+            screen, items = self.look()
+            if screen in (Screen.LIVE_OPTIONS, self.band_screen) and time.monotonic() < deadline:
+                # 弹窗消失后可能短暂露出背后的乐队确认页。只观察，不重复点演出或返回。
+                continue
+            if (
+                screen is Screen.UNKNOWN and not checked_transition and not loading(items)
+                and not (isinstance(self._frame, np.ndarray) and self._in_play(self._frame))
+            ):
+                # 淡入第一帧可能还读不到「确认跳过」。只复核一次，不等完整开场。
+                checked_transition = True
+                continue
+            self._check_live_menu(screen, items)
+            if screen in RELOGIN_SCREENS:
+                raise LiveNotStarted(f"开始演出时回到{screen}")
+            return
 
     def start_live(self, lb_short: str = "zero") -> None:
         """（按配置设好 LB 消耗后）点击 LIVE START，处理演出前选项设置弹窗后立即返回（弹窗关闭后才开始加载）。
@@ -1651,15 +1722,14 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         want, auto_pick = self._prepare_lb(lb_short)
         self.tap(BTN_LIVE_START, "LIVE START")
         started = time.monotonic()
-        retapped = False
+        can_retap = True
         unknown_since = None
         recovers = 0  # 弹出过几次恢复LIVE BOOST
         while time.monotonic() - started < 10:
             self._sleep(0.3)
             screen, items = self.look()
             if screen is Screen.LIVE_OPTIONS:
-                self._check_speed(items)
-                self.tap(self._button(items, "演出", BTN_OPTIONS_START), "演出")
+                self._start_from_options(items)
                 self._lb_started()
                 return
             if screen is Screen.DATE_CHANGE:
@@ -1669,20 +1739,23 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                 recovers = self._on_lb_recover(items, want, auto_pick, lb_short, recovers)
                 self.tap(BTN_LIVE_START, "LIVE START")
                 started = time.monotonic()
-                retapped = False
+                can_retap = True
                 unknown_since = None
             elif screen is self.band_screen:
                 unknown_since = None
-                if not retapped and time.monotonic() - started > 3:
+                # 只在持续停留于确认页时补点一次，见过转场后不能再用旧坐标。
+                if can_retap and self.prev_screen is screen and time.monotonic() - started > LIVE_TRANSITION_RETRY_S:
                     self.tap(BTN_LIVE_START, "LIVE START")
-                    retapped = True
+                    can_retap = False
             elif screen is Screen.UNKNOWN:
+                can_retap = False
                 # 弹窗淡入时也可能识别不出；持续一段时间才认为已直接进入加载（勾选过「下次不再显示」）
                 unknown_since = unknown_since or time.monotonic()
                 if time.monotonic() - unknown_since > 2.0:
                     self._lb_started()
                     return
             else:
+                self._check_live_menu(screen, items)
                 raise self._fail("点击 LIVE START 后出现意外画面")
         raise self._fail("点击 LIVE START 后没有进入演出")
 
@@ -1712,7 +1785,9 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         for _ in range(LOADING_WAIT_ROUNDS):
             if self._wait_play(INTRO_WAIT_S, round(INTRO_WAIT_S / INTRO_POLL_S), INTRO_POLL_S):
                 return
-            now_loading = loading(self.look()[1])
+            screen, items = self.look()
+            self._check_live_menu(screen, items)
+            now_loading = loading(items)
             if not (now_loading or was_loading):
                 return
             if now_loading:
@@ -1730,9 +1805,9 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         """
         screen, items = self.look()
         if screen is Screen.LIVE_OPTIONS:  # 演出前选项设置还开着（开始时的「演出」没点上）：再点一次
-            self._check_speed(items)
-            self.tap(self._button(items, "演出", BTN_OPTIONS_START), "演出")
+            self._start_from_options(items)
             return
+        self._check_live_menu(screen, items)
         if screen is not Screen.PAUSE:
             if screen is Screen.UNKNOWN and not self._in_play(self._frame):
                 self._wait_intro(items)
@@ -1759,8 +1834,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                     if self._wait_play():
                         return  # 演奏画面回来了，歌曲已经开始
             elif screen is Screen.LIVE_OPTIONS:  # 重试后如果又弹出演出前选项设置，和开始时一样点「演出」
-                self._check_speed(items)
-                self.tap(self._button(items, "演出", BTN_OPTIONS_START), "演出")
+                self._start_from_options(items)
                 return
             elif screen is Screen.UNKNOWN:
                 if confirm_at is not None:
@@ -1772,6 +1846,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                     self.tap(BTN_PLAY_PAUSE, "暂停")
                     paused_at = t
             else:
+                self._check_live_menu(screen, items)
                 raise self._fail("重试时出现意外画面")
         if screen is Screen.RETRY_CONFIRM:
             self.tap(self._button(items, "取消", BTN_RETRY_CANCEL, RETRY_CANCEL_ROI), "取消")
@@ -1803,11 +1878,11 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                 if ok_at is not None:
                     self._lb_cost, self._lb_all = chosen
                     return held
-                if time.monotonic() - opened > 3:  # 点击没生效
+                if time.monotonic() - opened > LIVE_TRANSITION_RETRY_S:  # 点击没生效
                     self.tap(BTN_LB_COST, "消耗LB")
                     opened = time.monotonic()
             elif screen is Screen.LB_SETTING:
-                if ok_at is not None and time.monotonic() - ok_at < 2:
+                if ok_at is not None and time.monotonic() - ok_at < LIVE_TRANSITION_RETRY_S:
                     continue  # 弹窗正在关闭
                 if recover_at is not None and not refilled:
                     if time.monotonic() - recover_at < 3:
@@ -2097,7 +2172,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
         if screen is not self._lb_screen:
             raise self._fail(f"不在{self._lb_screen}页，无法读取 LB")
         held, left = lb_bar_held(items), lb_bar_timer(items)
-        if check or held is None:
+        if check or held is None or (self.cfg.game.lb_auto and self._lb_top is None):
             if self.cfg.game.lb_auto:
                 held = self.set_lb_cost(None)
             elif want := self._lb_want():
@@ -2150,6 +2225,7 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                 return self._read_result_page(items, expected_total)
             if screen in RELOGIN_SCREENS:
                 raise self._fail("游戏回到了标题画面，本局没有结算")
+            self._check_live_menu(screen, items)
             if ended and screen in RECOVER_SCREENS:
                 self._sleep(self.settle_s if self._recover(items, close_only=True) else 1.0)
             elif screen in (Screen.LIVE_END, *RESULT_POPUPS, Screen.PAUSE, Screen.ABORT_CONFIRM, Screen.RETRY_CONFIRM) or (
@@ -2162,7 +2238,6 @@ class GameNavigator(SongSelectMixin, DailyMixin, AdsMixin, StoryMixin, Challenge
                 Screen.RANK_UP,
                 Screen.RESULT_EXP_NEXT,
                 Screen.RESULT_EXP,
-                *SONG_SCREENS,
             ):
                 raise self._fail("错过了结算页")
             else:

@@ -54,7 +54,7 @@ ournotes-auto run --arena --arena-band rotate --arena-games 2 -n 10   # 激奏�
 ournotes-auto run --arena --arena-band mygo --until-lb-empty --lb-cost 3   # 激奏舞台：換到 MyGO!!!!! 打，打到 LB 用完
 ournotes-auto run --arena --until-lb-empty --wait-lb --lb-cost 3   # 掛機（激奏舞台）：LB 用完後在激奏舞台首頁等回復到 3 個再接著打
 
-# 啟動遊戲並進入主畫面；領取日常報酬（預設除看故事、活動故事外七項全領，--jobs 只做其中幾項）
+# 啟動遊戲並進入主畫面，預設領取看故事、活動故事以外的全部項目，--jobs 可指定項目
 ournotes-auto start
 ournotes-auto quit   # 關閉遊戲（不關模擬器）；遊戲沒在執行時什麼都不做
 ournotes-auto switch-account user_123   # 登出目前帳號，從登入紀錄裡選帳號名稱包含 user_123 的帳號登入，然後進入主畫面
@@ -62,6 +62,7 @@ ournotes-auto daily
 ournotes-auto daily --jobs studio,missions,pass,limited,beginner,tgw,recruit,gifts   # 錄音室練習、任務、通行證、期間限定任務、新手任務、T.G.W CARD、免費轉蛋、禮物盒
 ournotes-auto daily --jobs story   # 跳過沒看過的樂團 / 側寫 / 羈絆故事（要明確指定才做）
 ournotes-auto daily --jobs event   # 跳過限時活動沒看過的活動故事 / 側寫故事（要明確指定才做）
+ournotes-auto daily --jobs event_missions   # 一鍵領取當期活動的每日和常規任務獎勵
 ournotes-auto ads                  # 看廣告領每天的獎勵：觀看 CM 轉蛋（3 次）、回復 LIVE BOOST（2 次）、錄音室練習 SKIP（1 次）；要遊戲裡放得出廣告
 ournotes-auto ads --jobs lb        # 只做其中幾項：recruit 觀看 CM 轉蛋、lb 回復 LIVE BOOST、studio 錄音室練習 SKIP
 ournotes-auto ads --studio-band mygo  # 錄音室練習 SKIP 用在哪個樂團：highest 練習 Lv 最高的（預設）、mygo、avemujica、mewtype、millsage、dumbrock

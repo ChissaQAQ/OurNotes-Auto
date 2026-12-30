@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import threading
 import time
 
 import pytest
@@ -447,6 +448,81 @@ def test_index_falls_back_to_bundled(tmp_path, sleeps, monkeypatch, caplog):
     (bdon.BUNDLE / bdon.BUNDLE_INDEX).write_text("{坏的", encoding="utf-8")
     with pytest.raises(ConnectionError, match="无法下载"):
         client(tmp_path / "none", RESET, RESET, RESET).index()
+
+
+def prefetch(tmp_path, monkeypatch, http, stop=None, argv=()):
+    from ournotes_auto.cli import build_parser
+    from ournotes_auto.config import Config
+
+    cfg = Config()
+    cfg.charts.cache_dir = str(tmp_path)
+    monkeypatch.setattr(bdon.requests, "Session", lambda: http)
+    args = build_parser().parse_args(["charts", "prefetch", *argv])
+    args.stop = stop or threading.Event()
+    return args.func(cfg, args)
+
+
+def test_prefetch_incremental_and_corrupt_cache(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    raw = json.dumps({"format": "nnnotes.live-score/1", "tickSegments": {
+        "bpm": [{"startTick": 0, "startTimeMs": 0, "bpm": 120}]}, "notes": []}).encode()
+    put_bundle(tmp_path, monkeypatch, [ENTRY], {"7_expert": raw})
+    row = {**ENTRY, "musicId": 8, "bytes": len(raw)}
+    index = response(200, json.dumps({"format": 2, "charts": [ENTRY, row]}).encode())
+    http = FakeHttp(index, response(200, chart_manifest(raw)), response(200, raw))
+    assert prefetch(tmp_path, monkeypatch, http) == 0
+    assert "沿用本地 1，新增或更新 1，失败 0" in caplog.text
+    assert [url.split("/")[-1] for url in http.urls] == ["charts.json", "8_expert.json", sha(raw) + ".json"]
+    http = FakeHttp(index)
+    assert prefetch(tmp_path, monkeypatch, http) == 0 and len(http.urls) == 1
+    assert "沿用本地 2，新增或更新 0，失败 0" in caplog.text
+    path = tmp_path / "assets" / (sha(raw) + ".json")
+    path.write_bytes(b"broken")
+    http = FakeHttp(index, response(200, raw))
+    assert prefetch(tmp_path, monkeypatch, http) == 0
+    assert len(http.urls) == 2 and path.read_bytes() == raw
+    # 即使大小相同，判定总数变化也要刷新清单，资源哈希相同则复用。
+    man = tmp_path / "manifests/8_expert.json"
+    man.write_text(json.dumps({**json.loads(man.read_bytes()), "chart": {"notes": 1}}))
+    os.utime(man, (1, 1))
+    http = FakeHttp(index, response(200, chart_manifest(raw)))
+    assert prefetch(tmp_path, monkeypatch, http) == 0
+    assert len(http.urls) == 2 and http.urls[-1].endswith("/8_expert.json")
+
+
+def test_prefetch_does_not_report_stale_index_or_manifest_as_current(tmp_path, monkeypatch, sleeps):
+    put_bundle(tmp_path, monkeypatch, [ENTRY], {})
+    put_index(tmp_path, [ENTRY])
+    old = (tmp_path / "charts.json").read_bytes()
+    for http in (FakeHttp(RESET, RESET, RESET), FakeHttp(response(200, b'{"charts":[]}'))):
+        assert prefetch(tmp_path, monkeypatch, http) == 1
+        assert (tmp_path / "charts.json").read_bytes() == old
+    path = tmp_path / "manifests/7_expert.json"
+    path.parent.mkdir()
+    path.write_bytes(chart_manifest(b"{}"))
+    os.utime(path, (1, 1))
+    http = FakeHttp(response(200, old), response(404))
+    assert prefetch(tmp_path, monkeypatch, http) == 1
+    assert path.read_bytes() == chart_manifest(b"{}") and len(http.urls) == 2
+
+
+def test_prefetch_stop_and_difficulty_filter(tmp_path, monkeypatch):
+    stop = threading.Event()
+    stop.set()
+    assert prefetch(tmp_path, monkeypatch, FakeHttp(), stop) == 130
+    stop.clear()
+    rows = [{**ENTRY, "difficulty": "easy"}, ENTRY, {**ENTRY, "musicId": 8}]
+    http = FakeHttp(response(200, json.dumps({"charts": rows}).encode()), response(404))
+    get = http.get
+
+    def stop_on_chart(url, timeout):
+        if url.endswith("7_expert.json"):
+            stop.set()
+        return get(url, timeout)
+
+    http.get = stop_on_chart
+    assert prefetch(tmp_path, monkeypatch, http, stop, ("-d", "expert")) == 130
+    assert len(http.urls) == 2
 
 
 def test_bundled_chart(tmp_path, sleeps, monkeypatch, caplog):

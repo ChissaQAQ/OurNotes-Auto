@@ -35,6 +35,21 @@ from ournotes_auto.records import (
 LATE_MS, SPREAD_MS, UNMARKED_MS, TIMED = 8.0, 1.5, 2.4, 91
 
 
+@pytest.mark.parametrize("combo,expected", [(804, True), (803, False), (805, False), (None, None)])
+def test_good_full_combo_requires_all_notes(combo, expected):
+    r = PlayResult(1, "expert", 788, 15, 1, 0, 0, max_combo=combo)
+    assert r.full_combo is expected
+    assert r.all_perfect is False
+
+
+def test_good_never_grants_ap_or_overrides_breaks():
+    r = PlayResult(1, "expert", 803, 0, 1, 0, 0, max_combo=804)
+    assert r.full_combo and not r.all_perfect
+    assert PlayResult(1, "expert", None, 0, 1, 0, 0, max_combo=804).full_combo is None
+    assert not PlayResult(1, "expert", 803, 0, 1, 1, 0, max_combo=804).full_combo
+    assert not PlayResult(1, "expert", 803, 0, 1, 0, 1, max_combo=804).full_combo
+
+
 def test_history_cache_reads_only_appended_rows_and_rechecks_prefix(tmp_path):
     store = RecordStore(tmp_path)
     parsed = []

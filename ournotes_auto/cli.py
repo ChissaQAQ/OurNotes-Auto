@@ -130,22 +130,40 @@ def cmd_charts_show(cfg: Config, args) -> int:
 
 
 def cmd_charts_prefetch(cfg: Config, args) -> int:
-    from .charts.bdon import ChartNotFound
+    from .charts.bdon import DIFFICULTIES, BdonClient, ChartNotFound
+    from .charts.catalog import Catalog
 
-    client, catalog = _catalog(cfg, refresh=True)
-    diffs = [args.difficulty] if args.difficulty else list(("easy", "normal", "hard", "expert"))
-    ok = fail = 0
-    for song in sorted(catalog.songs.values(), key=lambda s: s.music_id):
-        for d in diffs:
-            if d not in song.difficulties:
-                continue
-            try:
-                client.chart(song.music_id, d)
-                ok += 1
-            except (ChartNotFound, ValueError) as e:
-                fail += 1
-                logger.warning("%d_%s：%s", song.music_id, d, e)
-    print(f"已缓存 {ok} 张谱面，失败 {fail}")
+    if args.stop.is_set():
+        return 130
+    client = BdonClient(cfg.charts, prefetch=True)
+    logger.info("正在更新谱面索引…")
+    try:
+        catalog = Catalog.load(client, refresh=True)
+    except (ChartNotFound, OSError, ValueError) as e:
+        logger.error("无法更新谱面索引，保留本地缓存：%s", e)
+        return 1
+    diffs = (args.difficulty,) if args.difficulty else DIFFICULTIES
+    jobs = [(mid, d) for mid, song in sorted(catalog.songs.items()) for d in diffs if d in song.difficulties]
+    if not jobs:
+        logger.error("谱面索引中没有符合条件的谱面")
+        return 1
+    updated = fail = 0
+    logger.info("正在核对 %d 张谱面，只下载缺失或有变化的内容", len(jobs))
+    for i, (mid, d) in enumerate(jobs, 1):
+        if args.stop.is_set():
+            return 130
+        before = client.cache_writes
+        try:
+            client.chart(mid, d)
+            updated += client.cache_writes > before
+        except (ChartNotFound, ValueError, ConnectionError) as e:
+            fail += 1
+            logger.warning("谱面 %d_%s 更新失败：%s", mid, d, e)
+            if isinstance(e, ConnectionError) and client._is_down(client.base):
+                logger.error("谱面站连接中断，已检查 %d/%d 张。重新运行可继续补齐。", i, len(jobs))
+                return 1
+        if i % 50 == 0 or i == len(jobs):
+            logger.info("谱面 %d/%d，沿用本地 %d，新增或更新 %d，失败 %d", i, len(jobs), i - updated - fail, updated, fail)
     return 0 if fail == 0 else 1
 
 

@@ -637,6 +637,18 @@ def test_arena_plays():
     assert stats.arena_plays(records, []) == set()
 
 
+def test_old_arena_good_fc_uses_matching_play_without_rewriting_history(tmp_path):
+    counts = (788, 15, 1, 0, 0)
+    store(tmp_path, [PlayResult(1, "expert", *counts, max_combo=804, timestamp=T0)])
+    history = RecordStore(tmp_path)
+    history.append_arena(arena("mygo", 1, 10, 100, 0, "歌一", 1, True, 0, counts=counts))
+    view = refresh(tmp_path, now=T0 + DAY)
+    assert (view.totals.fc, view.totals.ap) == (1, 0)
+    assert view.arena[0].max_combo == 804
+    assert json.loads(stats_page._arena_json(view, view.arena))["r"][0][12] == 1
+    assert history.arena_history()[0].max_combo is None
+
+
 def test_page_arena_tab(tmp_path):
     """打过激奏舞台：「全部演奏」分普通演奏、激奏舞台两个子页签，激奏舞台打的局不列在普通演奏里（总数照常算）；
     激奏舞台每局的乐队、曲目、名次、段位分、LB、判定数、结果、分数都放进页面的数据里，上面有对局数、名次和各乐队段位分的汇总。"""

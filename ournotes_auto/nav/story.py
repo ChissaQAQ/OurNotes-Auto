@@ -41,6 +41,7 @@ from .screens import (
     EPISODES_TITLE,
     EVENT_EPISODES_TITLE,
     PLAYER_MENU_ROI,
+    TITLE_ROI,
     Rect,
     Screen,
     center,
@@ -249,6 +250,22 @@ def _same_title(a: str | None, b: str) -> bool:
 def event_story_button(items: list[OcrItem]) -> OcrItem | None:
     """活动页右边的「活动故事」按钮（没有限时活动、活动没有故事时没有）。"""
     return find(items, "活动故事", EVENT_STORY_ROI, exact=True)
+
+
+def event_missions_button(items: list[OcrItem]) -> OcrItem | None:
+    """只认活动页左侧的任务入口，避开交换所和底部的演出按钮。"""
+    if not (find(items, "活动", TITLE_ROI, exact=True) or event_story_button(items)):
+        return None
+    return find(items, "任务", (15, 300, 145, 120), exact=True)
+
+
+def global_event_page(items: list[OcrItem]) -> bool:
+    """全服活动的固定界面元素，背景、活动名和角标随活动变化。"""
+    return bool(
+        find(items, "活动", TITLE_ROI, exact=True)
+        and find(items, "全服活动", (700, 470, 300, 90))
+        and find(items, "统计详情", (1100, 510, 180, 95))
+    )
 
 
 def event_select_open(items: list[OcrItem]) -> bool:
@@ -610,20 +627,21 @@ class StoryMixin:
                 watched += self._event_episodes(tab, badge, name)
         logger.info("活动故事：看了 %d 话", watched)
 
-    def _open_event_page(self, timeout_s: float = 30.0) -> OcrItem | None:
-        """从主界面打开限时活动，等页面稳定后返回「活动故事」按钮。"""
+    def _open_event_page(self, timeout_s: float = 30.0, *, missions: bool = False) -> OcrItem | None:
+        """从主界面打开限时活动，连续两帧确认目标入口或已知的无入口布局。"""
+        label = "活动任务" if missions else "活动故事"
         self.tap(BTN_HOME_LIVE, "演出")
         deadline = time.monotonic() + timeout_s
         tapped = None
-        story_seen = False
+        seen = None
         while time.monotonic() < deadline:
             self._sleep(1.0)
             screen, items = self.look()
             if event_select_open(items):
-                story_seen = False
+                seen = None
                 ongoing = ongoing_event(items)
                 if ongoing is None:
-                    logger.info("活动故事：活动选择里没有举办中的活动")
+                    logger.info("%s：活动选择里没有举办中的活动", label)
                     self.tap(EVENT_SELECT_CLOSE, "关闭")
                     return None
                 x, y = center(ongoing)
@@ -631,18 +649,26 @@ class StoryMixin:
                 tapped = time.monotonic()
                 continue
             if self._dismiss(screen, items):
-                story_seen = False
+                seen = None
                 continue
-            button = event_story_button(items)
-            if button is not None and story_seen:
-                return button
-            story_seen = button is not None  # 下一帧核对按钮还在，并等红点出来
-            if story_seen:
+            story = event_story_button(items)
+            button = event_missions_button(items) if missions else story
+            if button is not None:
+                if seen == "button":
+                    return button
+                seen = "button"
                 continue
+            if global_event_page(items) or (missions and story is not None):
+                if seen == "absent":
+                    logger.info("本期活动页没有「%s」入口，跳过", label)
+                    return None
+                seen = "absent"
+                continue
+            seen = None
             if screen is Screen.LIVE_TOP and tapped is None:
                 entry = find(items, "活动", EVENT_ENTRY_ROI, exact=True)
                 if entry is None:
-                    logger.info("活动故事：演出首页没有「活动」（现在没有限时活动）")
+                    logger.info("%s：演出首页没有「活动」（现在没有限时活动）", label)
                     return None
                 self.tap(center(entry), "活动")
                 tapped = time.monotonic()
@@ -650,7 +676,7 @@ class StoryMixin:
                 continue
             elif tapped is not None and time.monotonic() - tapped > 15:
                 break
-        logger.info("活动故事：没能打开活动页，或活动页上没有「活动故事」")
+        logger.info("%s：超时未能确认活动页入口", label)
         return None
 
     def _event_episodes(self, tab: tuple[int, int], badge: tuple[int, int], label: str) -> int:

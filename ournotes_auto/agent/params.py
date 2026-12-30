@@ -32,15 +32,16 @@ TASKS = {
     "arena_idle": "挂机（激奏舞台）",
     "quit": "退出游戏",
     "records": "打开统计窗口",
+    "prefetch": "预下载谱面",
     "notify_test": "推送测试",
 }
-LOCAL_TASKS = {"records", "notify_test"}  # 不需要连接模拟器
+LOCAL_TASKS = {"records", "notify_test", "prefetch"}  # 不需要连接模拟器
 RUN_TASKS = ("repeat", "clear_lb", "idle", "ap", "challenge", "trial", "trial_idle", "arena", "arena_idle", "gekiso")
 IDLE_TASKS = ("idle", "arena_idle", "trial_idle")  # 挂机：LB 用完等恢复、定时领取
 TRIAL_TASKS = ("trial", "trial_idle")
 # 领取日常的各项（与 ``daily --jobs`` 一致），界面上的开关是 attach 里的 ``daily_<项目>``
-DAILY_JOBS = ("studio", "story", "event", "missions", "pass", "limited", "beginner", "tgw", "recruit", "gifts")
-NEW_DAILY_JOBS = frozenset(("event", "recruit"))  # 后加的项目：资源是旧版、attach 里没有时不做
+DAILY_JOBS = ("studio", "story", "event", "event_missions", "missions", "pass", "limited", "beginner", "tgw", "recruit", "gifts")
+NEW_DAILY_JOBS = frozenset(("event", "event_missions", "recruit"))  # 旧资源的 attach 没有时不做
 AD_JOBS = ("recruit", "lb", "studio")  # 看广告的各项（与 ``ads --jobs`` 一致），界面上的开关是 attach 里的 ``ads_<项目>``
 # 录音室练习的 SKIP 用在哪个乐队（attach 的 ``ads_studio_band``，与 ``ads --studio-band`` 一致）：练习Lv 最高的，或者指定乐队
 AD_STUDIO_BANDS = ("highest", *ARENA_BANDS)
@@ -486,6 +487,8 @@ def worker_args(task: str, attach: Mapping[str, Any], device: Mapping[str, str])
     """``python -m ournotes_auto`` 之后的参数（不含日志 / 停止相关的全局参数，见 ``global_args``）。"""
     if task == "records":
         return ["records"]
+    if task == "prefetch":
+        return ["charts", "prefetch"]
     if task == "notify_test":
         return [*_set_args(_notify(attach)), "notify-test"]
     language = _game_language(task, attach)

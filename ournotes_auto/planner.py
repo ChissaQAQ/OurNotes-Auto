@@ -50,6 +50,7 @@ POSITION_EDGE = 1.0  # 触控点离音符两侧至少这么多单位
 POSITION_GAP = 0.5  # 挪动后的按下点离附近点击类音符判定区的边界至少这么多单位（留出几何标定误差）
 POSITION_Y = 0.02  # 触控点上下挪动的最大幅度 / 屏高（判定区纵向是整列）
 HELD_STEP_MS = 10.0  # 检查同时按住的两个长条的相对位置时的采样间隔
+GUIDE_FLICK_GAP_MS = 20.0  # 短引导线与独立横滑的按下间隔，略大于 60 fps 的一帧
 NO_OFFSET = (0.0, 0.0)
 
 
@@ -576,6 +577,50 @@ class Planner:
             pts.insert(0, (pts[0][0] - lead, pts[0][1], pts[0][2]))
         return Gesture(pts, source=f"slide#{slide.id}@{start:.0f}-{end:.0f}", order=slide.order)
 
+    def _separate_guide_flicks(self, chart: Chart, points: list[Gesture], slides: list[Gesture]) -> None:
+        """极短引导线接独立横滑（#178）：两个判定用不同触点，避免在横滑起点重叠。
+
+        DIVINE EXPERT 的中继距起点约 16ms，下一帧就到无判定的终点。起点和中继
+        有足够宽的公共区域时，按在那里即可，不需要再移到另一个手势的按下点。
+        """
+        flicks = None
+        for s, g in zip(chart.slides, slides):
+            if not (
+                s.guide and s.head in (SlideHead.TAP, SlideHead.NONE) and s.tail is SlideTail.NONE
+                and len(s.nodes) == 3 and s.checkpoints == [s.nodes[1].time_ms]
+                and 0 < s.end_ms - s.start_ms <= 40
+            ):
+                continue
+            head, mid, end = (node.span for node in s.nodes)
+            left, right = max(head.left, mid.left), min(head.right, mid.right)
+            if right - left < 2 * POSITION_EDGE:
+                continue
+            x = (left + right) / 2
+            if end.right + POSITION_EDGE <= x:
+                direction = FlickDirection.LEFT
+            elif end.left - POSITION_EDGE >= x:
+                direction = FlickDirection.RIGHT
+            else:
+                continue
+            if flicks is None:
+                flicks = {
+                    (n.time_ms, n.span, n.direction): gesture
+                    for n, gesture in zip(chart.notes, points) if n.kind is NoteKind.FLICK
+                }
+                claims = self._claims(chart)
+            flick = flicks.get((s.end_ms, end, direction))
+            if flick is None:
+                continue
+            # 在时机抖动之后处理，只提前引导线，保留横滑的完整动作和其他音符的随机序列。
+            start = max(g.start - 15.0, min(g.start, flick.start - GUIDE_FLICK_GAP_MS))
+            if any(
+                owner is not s and lo <= x <= hi and abs(t - start) <= CLAIM_MS + self.p.claim_guard_ms
+                for t, lo, hi, _, owner in claims
+            ):
+                continue  # 公共区域可能抢走附近点击，沿用原路径
+            px, py = self.geo.x_at(x), g.points[0][2]
+            g.points = [(start, px, py), (g.end, px, py)]
+
     def gestures(self, chart: Chart) -> list[Gesture]:
         p = self.p
         if self.natural:
@@ -634,6 +679,7 @@ class Planner:
                 last = g.start
                 individual = (j + self.humanizer.noise(owner, noise)) / 2 if id(owner) in independent else j
                 g.points = [(t + drift(t) + individual, x, y) for t, x, y in g.points]
+        self._separate_guide_flicks(chart, out, slides)
         # 同时按下的按游戏更新音符的先后发送。发送先后其实不影响判定（#90 的对照实验，见 _press_apart），
         # 但改回去会让很多谱面分到的手指又变一次
         out.sort(key=lambda g: (g.start, g.order, g.end))

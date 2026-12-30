@@ -1,3 +1,16 @@
+# What's New in v0.3.2
+
+Updating from v0.3.1.2 requires an MXU restart.
+
+- Pre-download Charts checks all difficulties before Arena and downloads only missing or updated files (#174).
+- Specified Band Rotation starts with the current band if checked, otherwise with the first checked band in game order (#167).
+- Claim Dailies can now collect daily and normal Event Missions together. Server-wide events without a story button skip the story step.
+- Improved mission, pass and studio reward detection. With both schedules enabled, AFK farming checks for unclaimed mission rewards after collecting studio rewards.
+- Automatic LB use in AFK farming waits for the highest unlocked regular cost. Slow transitions are less likely to trigger a skip prompt or a wait for results before play starts.
+- Adjusted consecutive flicks in DIVINE on EXPERT (#178). Fixed missing FC credit when GOOD judgments kept the combo intact.
+
+See https://github.com/ChissaQAQ/OurNotes-Auto/releases/tag/v0.3.2
+
 # What's New in v0.3.1.2
 
 - Added support for the chart server's new compression format, fixing failures to download or read some charts (#174).

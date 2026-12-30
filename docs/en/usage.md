@@ -30,7 +30,7 @@ Select MuMu and your instance in the MXU connection settings. The default ADB po
 
 ## Tasks
 
-The game just needs to be on the Home screen or the Free LIVE Select Song screen; it doesn't even need to be running, since every task except Quit Game, Open Stats Window and Test Notification starts it first (or reuses it if it's already open) and then waits through the title screen, login bonuses and News.
+The game just needs to be on the Home screen or the Free LIVE Select Song screen; it doesn't even need to be running, since every task except Quit Game, Pre-download Charts, Open Stats Window and Test Notification starts it first (or reuses it if it's already open) and then waits through the title screen, login bonuses and News.
 
 **Example queue**　Use Up LB → Claim Dailies → Quit Game. This lets you finish play objectives before collecting rewards. Put unlimited farming tasks last.
 
@@ -41,13 +41,13 @@ The game just needs to be on the Home screen or the Free LIVE Select Song screen
 | Events | [Challenge LIVE](#challenge-live) · [Trial LIVE](#trial-live) · [AFK Farming (Trial LIVE)](#afk-farming-trial-live) |
 | Multiplayer | [Gekiso Live](#gekiso-live) · [Arena](#arena) · [AFK Farming (Arena)](#afk-farming-arena) |
 | Daily rewards | [Claim Dailies](#claim-dailies) · [Watch Ads](#watch-ads) |
-| Tools and exit | [Quit Game](#quit-game) · [Open Stats Window](#open-stats-window) · [Test Notification](#test-notification) |
+| Tools and exit | [Pre-download Charts](#pre-download-charts) · [Quit Game](#quit-game) · [Open Stats Window](#open-stats-window) · [Test Notification](#test-notification) |
 
 ### Game and accounts
 
 #### Start Game
 
-Launches the game if it isn't running, taps through the title screen, login bonuses and News, and enters the Home screen. Every task except Quit Game, Open Stats Window and Test Notification does this first, so it doesn't need to be checked separately.
+Launches the game if it isn't running, taps through the title screen, login bonuses and News, and enters the Home screen. Every task except Quit Game, Pre-download Charts, Open Stats Window and Test Notification does this first, so it doesn't need to be checked separately.
 
 #### Switch Server
 
@@ -91,13 +91,13 @@ Runs until stopped manually or the round limit is reached; if the date changes w
 
 Option "Scheduled Claim" (on by default, every 4 hours): claims Studio Practice once at the start, then every set number of hours (1–12) returns to the Home screen between rounds or while waiting for LB to claim again, then comes back and continues AFK farming (Studio Practice accumulates for up to 12 hours; beyond that, efficiency drops to 30%); if a claim fails, it tries again 30 minutes later.
 
-Option "Claim Dailies Each Day" (on by default, 22:30): each day at the set time (the PC's local time), likewise returns to the Home screen to claim Missions, Mission Pass, Limited-Time Missions, Beginner Missions, T.G.W CARD, the free gacha pull and the Gift Box; if not everything was claimed, tries again 10 minutes later (up to 3 times a day).
+Option "Claim Dailies Each Day" (on by default, 22:30): each day at the set time (the PC's local time), likewise returns to the Home screen to claim Missions, Mission Pass, Limited-Time Missions, Beginner Missions, T.G.W CARD, the free gacha pull and the Gift Box; if not everything was claimed, tries again 10 minutes later (up to 3 times a day). With timed studio collection enabled too, each collection also checks for mission, pass and limited-time mission badges and claims available rewards.
 
 "Claim Dailies" in the task list only runs once before AFK farming; after crossing into a new day, this option takes care of it. The game's date changes at 3:00 every day; after AFK farming past 3:00, the new day's rewards are claimed at the set time.
 
 Option "Rerun Earlier Tasks Each Day" (off by default): 5 minutes after the game's daily date change (3:05 Beijing time, 4:05 Japan time), pauses AFK farming between rounds or while waiting for LB, runs the tasks that ran before AFK farming this time (e.g.
 
-Start Game, Claim Dailies, Use Up LB) again in the same order with the same options, moving on to the next one if a task fails, then continues AFK farming; AFK farming tasks (including ones with a round limit), Open Stats Window and Test Notification are not rerun, and Rounds must be 0 (unlimited).
+Start Game, Claim Dailies, Use Up LB) again in the same order with the same options, moving on to the next one if a task fails, then continues AFK farming; AFK farming tasks (including ones with a round limit), Pre-download Charts, Open Stats Window and Test Notification are not rerun, and Rounds must be 0 (unlimited).
 
 With multiple accounts, put "Switch Account" before each account's tasks, otherwise they are rerun on the account that is AFK farming. Doesn't use Stars. With the round limit set to 0, this task runs indefinitely. Put it last in the queue.
 
@@ -155,7 +155,7 @@ Scheduled Claim, Claim Dailies Each Day, Rerun Earlier Tasks Each Day, date chan
 
 Set **Band Mode** to **Specified Band Rotation**, expand **Bands to rotate** and check at least one band. The checkboxes only apply in this mode. Choosing a single band, the current band or all bands ignores previous checks.
 
-Play starts with the first checked band in game order. After the configured number of rounds, the next checked band takes over. Picking one band keeps it active.
+Start with the current band if checked. Otherwise start with the first checked band in game order. Rotate in game order after the configured number of rounds.
 
 MyGO!!!!! → Ave Mujica → 夢限大MewType → millsage → 一家Dumb Rock!
 
@@ -172,6 +172,8 @@ Only taps a lit "Claim All" and OK on reward popups; for T.G.W CARD, it claims t
 Daily missions are only complete after playing songs, so put it after the play tasks.
 
 Optional "Read Stories (Skip)" (off by default): skips through unread Band Story, Another Story and Bond Story episodes one by one, unlocking songs and claiming the rewards for finishing them; each episode downloads data the first time (Without Voice; about 30MB for Band Story).
+
+“Event Missions” is on by default. It claims daily and normal event rewards in one go. You can enable it separately from “Event Stories”. Each step is skipped if its button is missing.
 
 Optional "Event Stories (Skip)" (off by default): during a limited-time event, enters the event page via the LIVE top page → "EVENT" (when there are several events and an event selection dialog appears first, taps the ongoing one) and skips through the unread Event Story and Another Story episodes under "Event Story" one by one; this item is skipped when there is no limited-time event.
 
@@ -198,6 +200,10 @@ The Studio Practice SKIP is used on the band chosen in "Use It On" (by default t
 Only Simplified Chinese is recognized for now (both the game language and the emulator's system language). To watch them every day, put it before "AFK Farming" and turn on its "Rerun Earlier Tasks Each Day" option. Not checked by default.
 
 ### Tools and exit
+
+#### Pre-download Charts
+
+Check all difficulties and download only missing or updated charts. Run this before Arena without launching the game. Run again after stopping to reuse valid cached charts. This task does not download audio.
 
 #### Quit Game
 
@@ -233,10 +239,10 @@ For Repeat Play, AP Completion, Gekiso Live, Arena, choose Auto, 0–5, or keep 
 
 With "Auto (by LB held)", it opens the LB "Settings" popup before each round and picks by the LB held at that moment:
 
-- Normally the largest cost available (3 while 4 and 5 are locked); if fewer LB are held, it picks the amount held and consumes all that's left.
+- Auto uses the highest unlocked regular cost. If that is 4 LB, AFK tasks wait for 4 LB before playing or skipping. Other tasks spend the remaining LB if short.
 - "Consume All" (up to 10 LB in one round, usable with 4 or more held; how many times a day depends on your monthly pass, e.g. 5 with the top tier) is used in two cases: 10 or more LB are held, or it saves 2 or more rounds compared with consuming round by round (e.g. with 7 held and a max cost of 3, round by round takes 3 rounds, Consume All takes 1).
 - "Consume All" is used until today's uses run out (uses made by hand in the game count too): once the popup shows that today's uses are used up, or it can't be ticked after being used today, that's recorded in `data/state.json` (per account when taking turns with "Switch Account") and it's not checked again that day (game date, which changes at 3:00 every day).
-- With Auto, Use Up LB and Trial LIVE stop when LB runs out. Farming tasks wait for LB to recover.
+- Use Up LB and Trial LIVE stop when LB runs out.
 
 **Cost set to 0**　AFK Farming spends 1 LB per round while available and continues at 0. AFK Farming (Trial LIVE) always spends 0 and uses no drinks. Use Up LB and Trial LIVE offer Auto or 1–5 only.
 

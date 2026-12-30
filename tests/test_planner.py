@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from ournotes_auto.charts.model import Chart, FlickDirection, NoteKind, PathNode, PointNote, Slide, SlideHead, SlideTail, Span
@@ -225,6 +227,62 @@ def test_trace_and_slide_heads_press_early_on_conflict():
     # 引导线起点按下时同一时刻有点击：被认领也是 PERFECT，不处理
     guide = Slide(8, [PathNode(1000, Span(8, 16)), PathNode(1400, Span(8, 16))], head=SlideHead.NONE, checkpoints=[1200])
     assert _gesture([PointNote(2, 1000, NoteKind.TAP, Span(8, 16))], "slide", slides=[guide], trace_lead_ms=25).start == 975
+
+
+def _short_guide_pair(direction=FlickDirection.LEFT, head=SlideHead.TAP):
+    spans = [Span(6, 12), Span(3, 9), Span(0, 6)]
+    if direction is FlickDirection.RIGHT:
+        spans = [Span(24 - s.right, 24 - s.left) for s in spans]
+    guide = Slide(
+        1, [PathNode(1000 + 16 * i, span) for i, span in enumerate(spans)],
+        head=head, tail=SlideTail.NONE, checkpoints=[1016], guide=True,
+    )
+    flick = PointNote(2, 1032, NoteKind.FLICK, spans[-1], direction)
+    return Chart(1, "expert", notes=[flick], slides=[guide])
+
+
+@pytest.mark.parametrize("direction", [FlickDirection.LEFT, FlickDirection.RIGHT])
+@pytest.mark.parametrize("head", [SlideHead.TAP, SlideHead.NONE])
+def test_short_guide_stays_inside_checkpoint_away_from_flick(direction, head):
+    chart = _short_guide_pair(direction, head)
+    planner = make_planner(flick_lead_ms=24)
+    plan = planner.plan(chart)
+    assert len(plan.gestures) == 2 and not plan.dropped
+    guide, flick = plan.gestures
+    assert guide.finger != flick.finger
+    assert flick.start - guide.start >= 1000 / 60
+    assert guide.start == (988 if head is SlideHead.TAP else 975)
+    assert guide.end > 1016
+    x = planner.geo.x_at(7.5 if direction is FlickDirection.LEFT else 16.5)
+    assert all(pt[1] == x for pt in guide.points)
+    assert not any(e.finger == guide.finger and e.action is Action.MOVE for e in plan.events)
+    assert flick.points == planner.plan(Chart(1, "expert", notes=chart.notes)).gestures[0].points
+
+
+@pytest.mark.parametrize("case", ["long", "no_flick", "offset", "wrong_direction", "tail", "not_guide", "overlap", "claim"])
+def test_other_slides_keep_their_path(case):
+    chart = _short_guide_pair()
+    s, n = chart.slides[0], chart.notes[0]
+    if case == "long":
+        s = chart.slides[0] = replace(s, nodes=[*s.nodes[:2], PathNode(1100, n.span)])
+        chart.notes[0] = replace(n, time_ms=1100)
+    elif case == "no_flick":
+        chart.notes.clear()
+    elif case == "offset":
+        chart.notes[0] = replace(n, time_ms=1100)
+    elif case == "wrong_direction":
+        chart.notes[0] = replace(n, direction=FlickDirection.RIGHT)
+    elif case == "tail":
+        s.tail = SlideTail.RELEASE
+    elif case == "not_guide":
+        s.guide = False
+    elif case == "overlap":
+        s = chart.slides[0] = replace(s, nodes=[s.nodes[0], PathNode(1016, Span(2, 7)), s.nodes[2]])
+    elif case == "claim":
+        chart.notes.append(PointNote(3, 1100, NoteKind.TAP, Span(7, 9)))
+    planner = make_planner(flick_lead_ms=24)
+    slide = next(g for g in planner.gestures(chart) if g.source.startswith("slide#"))
+    assert slide.points == planner._slide_gesture(s).points
 
 
 def test_guide_line_with_only_a_head_judgement_releases_after_it():

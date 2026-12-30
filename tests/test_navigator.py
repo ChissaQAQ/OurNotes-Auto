@@ -46,9 +46,11 @@ from ournotes_auto.runner import (
     GameDateChanged,
     GameUpdateRequired,
     LbExhausted,
+    LiveNotStarted,
     NavigationError,
     ScreenFrozen,
     ServerMaintenance,
+    UnexpectedSkip,
 )
 from test_jacket import jacket
 
@@ -167,6 +169,137 @@ def test_band_confirm_and_start_live():
     assert nav.selected_song()[:3] == ("迷星叫", "expert", 24)
     nav.start_live()
     assert game.state == "loading"
+
+
+@pytest.mark.parametrize("origin", ["band_confirm", "live_options"])
+def test_start_live_closes_unexpected_skip_before_sync(monkeypatch, origin):
+    game = FakeGame("band_confirm")
+    nav = make_nav(game, game, game)
+    target = (1140, 648) if origin == "band_confirm" else (782, 611)
+    monkeypatch.setitem(TRANSITIONS, origin, [(target, "skip_confirm")])
+    monkeypatch.setitem(TRANSITIONS, "skip_confirm", [((497, 657), "band_confirm")])
+    started = []
+    nav._lb_started = lambda: started.append(True)
+    with pytest.raises(UnexpectedSkip):
+        nav.start_live()
+    assert game.state == "band_confirm" and not started
+    assert tapped(game, (497, 657)) == ["skip_confirm"]
+    assert not tapped(game, (781, 657), radius=15)
+
+
+@pytest.mark.parametrize("method", ["retry_live", "read_result", "ensure_band_confirm"])
+def test_skip_popup_outside_skip_live_only_closes(monkeypatch, method):
+    game = FakeGame("skip_confirm")
+    nav = make_nav(game, game, game)
+    nav.cfg.loop.use_skip = True  # 旧弹窗也不能绕过 skip_live 的次数和 LB 检查
+    now = fake_clock(monkeypatch, nav)
+    monkeypatch.setitem(TRANSITIONS, "skip_confirm", [((497, 657), "band_confirm")])
+    if method == "ensure_band_confirm":
+        nav.ensure_band_confirm()
+    else:
+        with pytest.raises(UnexpectedSkip):
+            getattr(nav, method)()
+    assert game.state == "band_confirm" and len(game.taps) == 1
+    assert now[0] < 1003
+
+
+@pytest.mark.parametrize("state", ["home", "live_top", "live_options", "lb_setting", "lb_recover"])
+def test_no_result_wait_in_pre_play_menus(monkeypatch, state):
+    game = FakeGame(state)
+    nav = make_nav(game, game, game)
+    now = fake_clock(monkeypatch, nav)
+    with pytest.raises(LiveNotStarted):
+        nav.read_result()
+    assert now[0] == 1000 and not game.taps
+
+
+def test_slow_live_start_waits_for_options_without_double_tap(monkeypatch):
+    game = FakeGame("band_confirm")
+    nav = make_nav(game, game, game)
+    now = fake_clock(monkeypatch, nav)
+    monkeypatch.setitem(TRANSITIONS, "band_confirm", [])
+    monkeypatch.setitem(TRANSITIONS, "live_options", [])
+
+    def grab():
+        game.state = "band_confirm" if now[0] < 1005 else "live_options" if now[0] < 1008 else "loading"
+        return game.state, 0.0
+
+    game.grab = grab
+    nav.start_live()
+    assert [s for s, _ in game.taps] == ["band_confirm", "live_options"]
+    assert game.state == "loading"
+
+
+@pytest.mark.parametrize("after", ["loading", "band_confirm", "skip_confirm"])
+def test_live_options_fade_reveals_band_before_loading(monkeypatch, after):
+    """点演出后短暂露出乐队确认页，不能立刻当成开局失败，也不能重复点击。"""
+    game = FakeGame("band_confirm")
+    nav = make_nav(game, game, game)
+    now = fake_clock(monkeypatch, nav)
+    monkeypatch.setitem(TRANSITIONS, "live_options", [((782, 611), "band_confirm")])
+    monkeypatch.setitem(TRANSITIONS, "skip_confirm", [((497, 657), "band_confirm")])
+
+    def grab():
+        if len(game.taps) == 2 and now[0] >= 1002:
+            game.state = after
+        return game.state, 0.0
+
+    game.grab = grab
+    if after == "loading":
+        nav.start_live()
+        assert game.state == "loading" and now[0] < 1004
+    elif after == "skip_confirm":
+        with pytest.raises(UnexpectedSkip):
+            nav.start_live()
+        assert tapped(game, (497, 657)) == ["skip_confirm"]
+    else:
+        with pytest.raises(LiveNotStarted):
+            nav.start_live()
+        assert 1006 <= now[0] < 1010
+    assert [s for s, _ in game.taps if s != "skip_confirm"] == ["band_confirm", "live_options"]
+
+
+def test_skip_dialog_fades_in_after_unreadable_frame(monkeypatch):
+    game = FakeGame("band_confirm")
+    nav = make_nav(game, game, game)
+    fake_clock(monkeypatch, nav)
+    monkeypatch.setitem(TRANSITIONS, "live_options", [((782, 611), "fading")])
+    monkeypatch.setitem(TRANSITIONS, "skip_confirm", [((497, 657), "band_confirm")])
+
+    def read(frame, roi=None):
+        if frame == "fading":
+            game.state = "skip_confirm"
+            return []
+        return load_items(frame)
+
+    game.read = read
+    with pytest.raises(UnexpectedSkip):
+        nav.start_live()
+    assert game.state == "band_confirm" and game.taps[-1][0] == "skip_confirm"
+
+
+def test_live_options_still_present_does_not_start_sync(monkeypatch):
+    game = FakeGame("band_confirm")
+    nav = make_nav(game, game, game)
+    now = fake_clock(monkeypatch, nav)
+    monkeypatch.setitem(TRANSITIONS, "live_options", [])
+    with pytest.raises(LiveNotStarted):
+        nav.start_live()
+    assert [s for s, _ in game.taps] == ["band_confirm", "live_options"]
+    assert now[0] < 1010
+
+
+def test_slow_entry_taps_throttled_per_screen(monkeypatch):
+    game = FakeGame("home")
+    nav = make_nav(game, game, game)
+    now = fake_clock(monkeypatch, nav)
+    for state in ("home", "live_top", "skip_confirm"):
+        game.state = state
+        monkeypatch.setitem(TRANSITIONS, state, [])
+        for dt in (0, 1, 1, 1.5):
+            now[0] += dt
+            nav._common_step(*nav.look())
+        assert sum(name == state for name, _ in game.taps) == 2
 
 
 def test_natural_menu_offsets_stay_inside_recognized_target():
@@ -2107,6 +2240,29 @@ def test_refill_off_never_recovers():
     assert not tapped(game, (940, 575), 60) and game.held == 0
 
 
+def test_slow_lb_confirm_only_taps_ok_once(monkeypatch):
+    game = LbGame(cost=3, held=3)
+    nav = make_nav(game, game, game)
+    now = fake_clock(monkeypatch, nav)
+    grab, tap = game.grab, game.tap
+    pending = []
+
+    def delayed_tap(x, y):
+        tap(x, y)
+        if game.state == "band_confirm":
+            pending.append(now[0])
+            game.state = "lb_setting"
+
+    def delayed_grab():
+        if pending and now[0] - pending[0] >= 5:
+            game.state = "band_confirm"
+        return grab()
+
+    game.tap, game.grab = delayed_tap, delayed_grab
+    assert nav.set_lb_cost(3) == 3
+    assert len(pending) == 1
+
+
 def test_set_lb_cost_once():
     game = LbGame(cost=0)
     nav = make_nav(game, game, game)
@@ -2355,6 +2511,37 @@ def test_set_lb_cost_capped_when_locked(monkeypatch):
     nav = lb_nav(monkeypatch, game, lb_cost=5)
     nav.start_live()
     assert game.starts == [(3, False)] and nav._lb_top == 3
+
+
+@pytest.mark.parametrize("top", [3, 4, 5])
+def test_idle_auto_waits_before_first_and_next_live(monkeypatch, top):
+    game = LbGame(cost=0, held=top - 1, top=top)
+    nav = lb_nav(monkeypatch, game, lb_auto=True)
+    nav.cfg.loop.wait_lb = True
+    with pytest.raises(LbExhausted):
+        nav.start_live("stop")
+    assert game.state == "band_confirm" and not game.starts
+    assert nav.effective_lb_cost(5) == top
+    next_live(game, held=top)
+    nav.start_live("stop")
+    next_live(game, held=1)
+    with pytest.raises(LbExhausted):
+        nav.start_live("stop")
+    assert game.starts == [(top, False)] and not tapped(game, (1140, 648))
+    nav.cfg.loop.wait_lb = False  # 普通清体力仍会用完余量
+    nav.start_live("stop")
+    assert game.starts[-1] == (1, False)
+
+
+def test_idle_auto_skip_waits_for_full_round(monkeypatch):
+    game = LbGame(cost=0, held=3, top=4, skips=2)
+    nav = lb_nav(monkeypatch, game, lb_auto=True)
+    nav.cfg.loop.wait_lb = True
+    with pytest.raises(LbExhausted):
+        nav.skip_live("stop")
+    assert game.state == "band_confirm" and game.skips == 2 and not game.skipped
+    game.held = 4
+    assert nav.skip_live("stop") and game.skipped == [4]
 
 
 def test_lb_auto_picks_max_and_all_until_used_up(monkeypatch, tmp_path):

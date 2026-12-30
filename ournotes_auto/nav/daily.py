@@ -66,6 +66,7 @@ DAILY_JOBS = {
     "studio": "录音室练习",
     "story": "看故事",
     "event": "活动故事",
+    "event_missions": "活动任务",
     "missions": "任务",
     "pass": "任务通行证",
     "limited": "限定任务",
@@ -77,7 +78,7 @@ DAILY_JOBS = {
 # 不指定项目时不做的（要下载数据、比较慢，界面上默认也不勾）
 OPT_IN_JOBS = frozenset(("story", "event"))
 
-# 主界面入口（左侧一列的限定任务、新手任务按图标找，见 SIDE_ENTRIES，这里是没有图标模板时点的位置）
+# 主界面入口（侧栏中会移动的入口按图标找，见 SIDE_ENTRIES，这里是没有图标模板时点的位置）
 HOME_ENTRIES = {
     "录音室练习": (1232, 515),
     "任务": (1232, 243),
@@ -88,13 +89,14 @@ HOME_ENTRIES = {
     "商店": (690, 620),
     "招募": (576, 660),
 }
-# 左侧一列的入口图标（resource/image/ 下的模板，不含右上角的红点）：在 SIDE_ROI 里模板匹配，
+# 侧栏的入口图标（resource/image/ 下的模板，不含右上角的红点）：在对应侧栏里模板匹配，
 # 实测有入口时 0.82 以上（新手任务带红点、背景暗的时候也是），没有时 0.52 以下
-SIDE_ENTRIES = {"限定任务": "home_limited", "新手任务": "home_beginner"}
+SIDE_ENTRIES = {"限定任务": "home_limited", "新手任务": "home_beginner", "录音室练习": "home_studio"}
 SIDE_ROI: Rect = (0, 100, 100, 370)
+STUDIO_ENTRY_ROI: Rect = (1180, 390, 100, 190)
 SIDE_MATCH_MIN = 0.7
 # 页面标题（左上角）必须完全相等：「任务」「通行证任务」「任务通行证」互相包含，「录音室练习奖励」是领取后的弹窗
-POPUP_PAGES = ("任务", "礼物盒", "通行证任务")  # 左下角「关闭」
+POPUP_PAGES = ("任务", "活动任务", "礼物盒", "通行证任务")  # 左下角「关闭」
 FULL_PAGES = ("录音室练习", "任务通行证", "限定任务", "新手任务", "好友邀请", "交换所", "商店", "T.G.WCARD", "招募")  # 左上角主页按钮
 BTN_PAGE_CLOSE = (497, 655)
 PAGE_CLOSE_ROI: Rect = (400, 620, 200, 70)
@@ -103,6 +105,7 @@ BTN_BACK = (60, 40)  # 主页按钮左边的返回
 
 # 各页「一键领取」的位置。按钮底色亮着约 180，灰的约 90，在文字左侧取样
 CLAIM_BUTTONS = {
+    "活动任务": (790, 654),
     "任务": (790, 654),
     "通行证任务": (790, 657),
     "礼物盒": (790, 650),
@@ -118,9 +121,12 @@ CLAIM_QUIET_S = 3.0
 
 # 左侧分页（任务、通行证任务）；限定任务、新手任务右侧是「1天」「2天」……
 # 新手任务第 7 天的分页在 y≈635，没解锁时只有锁图标、认不出文字，就不会去点
-MISSION_TABS = (("每日", (146, 138)), ("常规", (133, 206)), ("乐曲解锁", (133, 274)), ("主页解锁", (133, 342)))
+MISSION_TABS = (
+    ("每日", (146, 138)), ("限时", None), ("常规", (133, 206)),
+    ("乐曲解锁", (133, 274)), ("主页解锁", (133, 342)), ("隐藏", None),
+)
 PASS_MISSION_TABS = (("每日", (147, 118)), ("常规", (148, 192)))
-TAB_ROI: Rect = (30, 90, 240, 300)
+TAB_ROI: Rect = (30, 90, 220, 430)
 DAY_TAB_ROI: Rect = (1165, 100, 115, 570)
 _DAY_TAB = re.compile(r"\d+天")
 
@@ -255,6 +261,11 @@ def page_title(items: list[OcrItem]) -> str | None:
     for title in (*POPUP_PAGES, *FULL_PAGES):
         if find(items, title, TITLE_ROI, exact=True):
             return title
+    # 节庆版用活动名 +「特别任务」，只在右侧有天数分页、底部有领取按钮时按限定任务处理。
+    if (find(items, "特别任务", (200, 10, 470, 55)) or find(items, "限定任务", (200, 10, 470, 55))) and (
+        day_tabs(items) and find(items, "一键领取", (965, 595, 200, 95), exact=True)
+    ):
+        return "限定任务"
     return None
 
 
@@ -456,15 +467,15 @@ def home_icon(items: list[OcrItem]) -> bool:
     return any(len(it.text.strip()) == 1 and math.dist(center(it), BTN_HOME) <= 12 for it in items)
 
 
-def side_entry(frame: np.ndarray, template: np.ndarray) -> tuple[tuple[int, int], float]:
-    """主界面左侧一列（SIDE_ROI）里最像入口图标 ``template`` 的位置（1280x720 下的中心）和匹配度。"""
-    region = crop_jacket(frame, SIDE_ROI)
-    size = (round(SIDE_ROI[2]), round(SIDE_ROI[3]))
+def side_entry(frame: np.ndarray, template: np.ndarray, roi: Rect = SIDE_ROI) -> tuple[tuple[int, int], float]:
+    """主界面侧栏里最像入口图标 ``template`` 的位置（1280x720 下的中心）和匹配度。"""
+    region = crop_jacket(frame, roi)
+    size = (round(roi[2]), round(roi[3]))
     if region.shape[1::-1] != size:
         region = cv2.resize(region, size, interpolation=cv2.INTER_AREA)
     _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED))
     th, tw = template.shape[:2]
-    return (round(SIDE_ROI[0]) + x + tw // 2, round(SIDE_ROI[1]) + y + th // 2), float(score)
+    return (round(roi[0]) + x + tw // 2, round(roi[1]) + y + th // 2), float(score)
 
 
 def day_tabs(items: list[OcrItem]) -> list[tuple[str, tuple[int, int]]]:
@@ -501,6 +512,16 @@ class DailyMixin:
         """
         return self._run_jobs(DAILY_JOBS, jobs, "_daily_", "日常")
 
+    def pending_task_rewards(self) -> list[str]:
+        """收获后停在主页时，只检查普通任务、通行证和限定任务的数字红点。"""
+        if self.last_screen is not Screen.HOME or not isinstance(self._frame, np.ndarray):
+            return []
+        badges = {"missions": (1254, 207), "pass": (1254, 287)}
+        # 限定任务图标随活动移动，按模板中心找右上角的红点。
+        if point := self._side_entry("限定任务", frames=1):
+            badges["limited"] = (point[0] + 14, point[1] - 28)
+        return [job for job, pos in badges.items() if self._badge(pos)]
+
     def _run_jobs(self, names: dict[str, str], jobs, prefix: str, kind: str, defer=None) -> list[str]:
         """按 ``names``（项目 → 名称）的顺序做 ``jobs`` 里的项目（方法名是 ``prefix`` + 项目），见 :meth:`run_daily`。
         ``defer(项目, 出的错)`` 返回 True 的不算出错、也不记日志（调用方自己处理，见 ads.py）。"""
@@ -531,6 +552,15 @@ class DailyMixin:
     def _daily_studio(self) -> None:
         if self._open_page("录音室练习"):
             self._claim("录音室练习", always_lit=True)
+
+    def _daily_event_missions(self) -> None:
+        button = self._open_event_page(missions=True)
+        if button is None:
+            return
+        self.tap(center(button), "活动任务")
+        if not self._wait_page("活动任务") or page_title(self._items) != "活动任务":
+            raise self._fail("没能打开活动任务")
+        self._claim("活动任务")  # 一键领取同时覆盖每日和常规
 
     def _daily_missions(self) -> None:
         if self._open_page("任务"):
@@ -814,7 +844,7 @@ class DailyMixin:
         return self._wait_page(title, retap=point)
 
     def _side_entry(self, title: str, frames: int = 3) -> tuple[int, int] | None:
-        """主界面左侧一列里 ``title`` 入口图标的位置，看了 ``frames`` 帧都没有时为 None（跳过）；
+        """主界面侧栏里 ``title`` 入口图标的位置，看了 ``frames`` 帧都没有时为 None（跳过）；
         没有图标模板（或测试里没有截图）时照旧是 HOME_ENTRIES 里的位置。"""
         if title not in self._side_templates:
             name = SIDE_ENTRIES[title]
@@ -829,9 +859,11 @@ class DailyMixin:
                 self.look()
             if template is None or not isinstance(self._frame, np.ndarray):
                 return HOME_ENTRIES[title]
-            point, score = side_entry(self._frame, template)
+            point, score = side_entry(self._frame, template, STUDIO_ENTRY_ROI if title == "录音室练习" else SIDE_ROI)
             if score >= SIDE_MATCH_MIN:
                 return point
+        if title == "录音室练习":
+            return HOME_ENTRIES[title]  # 旧版布局仍使用原位置，打开后核对标题
         logger.info("主界面左侧没有「%s」的入口（匹配度 %.2f），跳过", title, score)
         return None
 
@@ -973,8 +1005,13 @@ class DailyMixin:
 
     def _claim_tabs(self, title: str, tabs, label: str | None = None) -> None:
         label = label or title
+        # 限时分页出现时，常规及之后的分页整体下移。保留首次定位，避免切页后漏读又点到旧坐标。
+        first = self._items
         for tab, default in tabs:
-            self.tap(self._button(self._items, tab, default, TAB_ROI), f"{label}·{tab}")
+            item = find(self._items, tab, TAB_ROI, exact=True) or find(first, tab, TAB_ROI, exact=True)
+            if item is None and (default is None or (title == "任务" and find(first, "限时", TAB_ROI, exact=True))):
+                continue
+            self.tap(center(item) if item else default, f"{label}·{tab}")
             self._sleep(1.2)
             _, items = self.look()
             if page_title(items) != title:
@@ -1013,6 +1050,8 @@ class DailyMixin:
         if not always_lit and not self._lit((point[0] + lit_dx, point[1])):
             logger.info("%s：没有可领取的奖励", label)
             return False
+        if title == "活动任务" and it is None:
+            raise self._fail("活动任务页未识别到「一键领取」")
         self.tap(point, text)
         popups = self._settle_claim(title)
         if popups is None:

@@ -54,7 +54,7 @@ ournotes-auto run --arena --arena-band rotate --arena-games 2 -n 10   # 격주 �
 ournotes-auto run --arena --arena-band mygo --until-lb-empty --lb-cost 3   # 격주 스테이지: MyGO!!!!!로 바꿔서 LB를 다 쓸 때까지 플레이
 ournotes-auto run --arena --until-lb-empty --wait-lb --lb-cost 3   # 방치 플레이(격주 스테이지): LB를 다 쓰면 격주 스테이지 첫 화면에서 3개 회복까지 기다렸다가 계속
 
-# 게임을 실행하고 홈 화면으로 진입. 데일리 보상 수령(기본은 스토리 보기·이벤트 스토리를 뺀 7개 항목 모두, --jobs로 일부만 지정)
+# 게임을 실행하고 스토리와 이벤트 스토리를 제외한 모든 일일 보상을 받습니다. --jobs로 항목을 선택할 수 있습니다.
 ournotes-auto start
 ournotes-auto quit   # 게임 종료(에뮬레이터는 닫지 않음). 게임이 실행 중이 아니면 아무것도 하지 않음
 ournotes-auto switch-account user_123   # 현재 계정에서 로그아웃하고, 로그인 기록에서 계정 이름에 user_123이 들어간 계정으로 로그인한 뒤 홈 화면으로 진입
@@ -62,6 +62,7 @@ ournotes-auto daily
 ournotes-auto daily --jobs studio,missions,pass,limited,beginner,tgw,recruit,gifts   # 스튜디오 연습, 미션, 패스, 기간 한정 미션, 초보자 미션, T.G.W CARD, 무료 뽑기, 선물함
 ournotes-auto daily --jobs story   # 보지 않은 밴드 / 어나더 / 인연 스토리 스킵(명시해야 실행)
 ournotes-auto daily --jobs event   # 기간 한정 이벤트에서 보지 않은 이벤트 스토리 / 어나더 스토리 스킵(명시해야 실행)
+ournotes-auto daily --jobs event_missions   # 이벤트 미션의 데일리 및 일반 보상 수령
 ournotes-auto ads                  # 광고를 보고 매일 보상 받기: CM 뽑기(3회), LIVE BOOST 회복(2회), 스튜디오 연습 SKIP(1회). 게임에서 광고가 재생되어야 함
 ournotes-auto ads --jobs lb        # 일부만 실행: recruit는 CM 뽑기, lb는 LIVE BOOST 회복, studio는 스튜디오 연습 SKIP
 ournotes-auto ads --studio-band mygo  # 스튜디오 연습 SKIP을 사용할 밴드: highest는 연습 Lv이 가장 높은 밴드(기본), mygo, avemujica, mewtype, millsage, dumbrock

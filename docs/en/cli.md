@@ -54,7 +54,7 @@ ournotes-auto run --arena --arena-band rotate --arena-games 2 -n 10   # Arena: 2
 ournotes-auto run --arena --arena-band mygo --until-lb-empty --lb-cost 3   # Arena: switch to MyGO!!!!! and play until LB runs out
 ournotes-auto run --arena --until-lb-empty --wait-lb --lb-cost 3   # AFK Farming (Arena): wait on the Arena top page for LB to recover to 3, then keep playing
 
-# Start the game and enter the Home screen; claim daily rewards (by default, all seven items except stories and event stories; --jobs to do only some of them)
+# Start the game and claim all daily rewards except stories and event stories. Use --jobs to select specific tasks.
 ournotes-auto start
 ournotes-auto quit   # close the game (the emulator stays open); does nothing if the game isn't running
 ournotes-auto switch-account user_123   # log out of the current account, log in to the account whose name contains user_123 from the login history, then enter the Home screen
@@ -62,6 +62,7 @@ ournotes-auto daily
 ournotes-auto daily --jobs studio,missions,pass,limited,beginner,tgw,recruit,gifts   # Studio Practice, Missions, Mission Pass, Limited-Time Missions, Beginner Missions, T.G.W CARD, free gacha pull, Gift Box
 ournotes-auto daily --jobs story   # skip unread Band / Another / Bond Story episodes (only when specified explicitly)
 ournotes-auto daily --jobs event   # skip unread Event Story / Another Story episodes of the limited-time event (only when specified explicitly)
+ournotes-auto daily --jobs event_missions   # claim daily and normal event mission rewards
 ournotes-auto ads                  # watch ads for the daily rewards: the CM gacha (3 pulls), LIVE BOOST recovery (twice) and the Studio Practice SKIP (once); the game must be able to show ads
 ournotes-auto ads --jobs lb        # only some of them: recruit = CM gacha, lb = LIVE BOOST recovery, studio = Studio Practice SKIP
 ournotes-auto ads --studio-band mygo  # which band the Studio Practice SKIP is used on: highest = highest Practice Lv (default), mygo, avemujica, mewtype, millsage, dumbrock

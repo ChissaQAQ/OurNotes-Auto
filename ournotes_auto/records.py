@@ -54,13 +54,21 @@ class PlayResult:
     def full_combo(self) -> bool | None:
         if None in (self.good, self.bad, self.miss):
             return None
-        return self.good == 0 and self.bad == 0 and self.miss == 0
+        if self.bad or self.miss:
+            return False
+        if self.good == 0:
+            return True
+        # GOOD 也可能不断连。只在判定数和最大连击都读全、且连击覆盖全曲时补记 FC。
+        counts = (self.perfect, self.great, self.good)
+        if not all(type(n) is int and n >= 0 for n in (*counts, self.max_combo)):
+            return None
+        return self.max_combo == sum(counts)
 
     @property
     def all_perfect(self) -> bool | None:
-        if self.full_combo is None or self.great is None:
+        if None in (self.great, self.good, self.bad, self.miss):
             return None
-        return self.full_combo and self.great == 0
+        return self.great == self.good == self.bad == self.miss == 0
 
 
 RESULT_FIELDS = frozenset(f.name for f in fields(PlayResult))
@@ -94,6 +102,7 @@ class ArenaResult:
     bad: int | None = None
     miss: int | None = None
     timestamp: float = field(default_factory=time.time)
+    max_combo: int | None = None
 
 
 ARENA_FIELDS = frozenset(f.name for f in fields(ArenaResult))
