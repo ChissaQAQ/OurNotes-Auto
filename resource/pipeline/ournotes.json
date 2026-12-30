@@ -52,6 +52,7 @@
             "daily_studio": true,
             "daily_story": false,
             "daily_event": false,
+            "daily_event_missions": true,
             "daily_missions": true,
             "daily_pass": true,
             "daily_limited": true,
@@ -238,6 +239,17 @@
                 "custom_action": "OurNotesRun",
                 "custom_action_param": {
                     "task": "arena_idle"
+                }
+            }
+        }
+    },
+    "OurNotes_Prefetch": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "OurNotesRun",
+                "custom_action_param": {
+                    "task": "prefetch"
                 }
             }
         }

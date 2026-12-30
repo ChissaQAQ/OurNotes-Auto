@@ -1910,7 +1910,8 @@ def _arena_json(view: View, games: Sequence) -> str:
         mid = g.music_id if _int(g.music_id) else None
         if mid is not None and mid not in titles:
             titles[mid] = _title(view, mid)
-        v = verdict(PlayResult(0, "expert", g.perfect, g.great, g.good, g.bad, g.miss)) if g.played else "没演奏"
+        result = PlayResult(0, "expert", g.perfect, g.great, g.good, g.bad, g.miss, max_combo=g.max_combo)
+        v = verdict(result) if g.played else "没演奏"
         rows.append([round(g.timestamp), g.band, g.title if mid is None else mid, g.placement, g.ap_gain, g.ap_total, g.lb_cost,
                      g.perfect, g.great, g.good, g.bad, g.miss, _VERDICT.get(v, 0), g.score])
     data = {"b": BAND_NAMES, "t": titles, "r": rows}

@@ -464,7 +464,7 @@ def test_arena_bands():
 
 
 @pytest.mark.parametrize("bands,expected", [
-    ("dumbrock, MyGO, mewtype,mygo", ["mygo", "mewtype", "dumbrock"]),
+    ("dumbrock, MyGO, mewtype,mygo", ["dumbrock", "mygo", "mewtype"]),
     ("millsage", ["millsage"]),
 ])
 def test_arena_bands_selected(bands, expected):
@@ -474,6 +474,18 @@ def test_arena_bands_selected(bands, expected):
         assert src.advance(nav, i == 0)
         assert nav.current == src.required_band == band
         src.done(None, "expert", None)
+
+
+@pytest.mark.parametrize("current,expected", [("mewtype", "mewtype"), ("avemujica", "mygo"), (None, "mygo")])
+def test_selected_restart_uses_screen_only_if_checked(current, expected):
+    nav = BandNav(current)
+    src = ArenaBands("selected", bands="mewtype,mygo,dumbrock")
+    assert src.advance(nav, True)
+    assert nav.current == src.required_band == expected
+    assert nav.calls == ["top", "read"] + ([] if current == expected else [expected])
+    src.done(None, "expert", None)
+    assert src.advance(nav, False)
+    assert nav.current == ("dumbrock" if expected == "mewtype" else "mewtype")
 
 
 def test_arena_bands_rotate():

@@ -190,6 +190,7 @@ def test_run_history():
     check('''
 from ournotes_auto.agent import params, server
 assert server.IDLE_TASKS == params.IDLE_TASKS and set(server.NO_RERUN) <= set(params.TASKS)
+assert set(server.LOCAL_TASKS) == params.LOCAL_TASKS and "prefetch" in server.NO_RERUN
 assert server._reruns("trial_idle", {"rerun_daily": True, "max_plays": 0})
 assert "trial_idle" in server.RUN_TASKS
 now = [1000.0]

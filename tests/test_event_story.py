@@ -253,6 +253,30 @@ def test_event_story_watches_both_tabs(clock):
     assert [p for s, p in game.taps if s == "event_page"] == [STORY_BUTTON]
 
 
+def test_event_missions_skips_story_only_event(clock):
+    game = EventGame()
+    nav = story_nav(game, clock)
+    assert nav.run_daily(["event_missions"]) == []
+    assert game.state == "home" and not game.watched
+    assert [p for s, p in game.taps if s == "event_page"] == [(164, 40)]
+
+
+def test_global_event_prioritizes_story_if_button_appears_late(clock):
+    class LateStory(EventGame):
+        reads = 0
+
+        def read_items(self):
+            if self.state == "event_page":
+                self.reads += 1
+                return load_items("event_global") + ([] if self.reads == 1 else super().read_items())
+            return super().read_items()
+
+    game = LateStory(story_read=("新曲",), pov_read=("上吧",))
+    nav = story_nav(game, clock)
+    assert nav.run_daily(["event"]) == []
+    assert game.watched == ["慢慢来", "指南针", "满满地"]
+
+
 def test_event_story_closes_popup_that_appears_after_opening_page(clock):
     class PopupEventGame(EventGame):
         page_reads = 0

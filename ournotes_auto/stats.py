@@ -25,7 +25,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from statistics import median
@@ -796,23 +796,27 @@ def load_chores(data_dir: Path, shots: Sequence[RecruitShot] | None = None) -> l
     return sorted(chores, key=lambda c: c.timestamp)
 
 
-def arena_plays(records: list[PlayResult], games: list[ArenaResult]) -> set[int]:
+def _arena_matches(records: list[PlayResult], games: list[ArenaResult]) -> dict[int, int]:
     """``records`` 里哪几条（下标）是激奏舞台打的：演奏了的每一局对应同一首歌、时间不晚于它的最近一条。
     两边记的是同一个时间（见 ``Runner._play_arena``），差一点（以前的调试版先记演奏、再记对局）也认。"""
     if not games:
-        return set()
+        return {}
     by_song: dict[int, list[tuple[float, int]]] = {}
     for i, r in enumerate(records):
         by_song.setdefault(r.music_id, []).append((r.timestamp, i))
     for v in by_song.values():
         v.sort()
-    out = set()
-    for g in games:
+    out = {}
+    for j, g in enumerate(games):
         cand = by_song.get(g.music_id, []) if g.played and isinstance(g.music_id, int) else []
         k = bisect.bisect_right(cand, (g.timestamp, math.inf)) - 1
         if k >= 0 and g.timestamp - cand[k][0] <= ARENA_MATCH_S:
-            out.add(cand[k][1])
+            out[j] = cand[k][1]
     return out
+
+
+def arena_plays(records: list[PlayResult], games: list[ArenaResult]) -> set[int]:
+    return set(_arena_matches(records, games).values())
 
 
 def _client(root: Path) -> str:
@@ -905,9 +909,18 @@ def refresh(
     else:
         for a in new:
             logger.info("★ 解锁成就「%s」：%s（%s）", a.name, a.desc, count)
-    in_arena = arena_plays(records, games)  # 总数、成就照常算，「全部演奏」里分开列
+    matches = _arena_matches(records, games)
+    in_arena = set(matches.values())  # 总数、成就照常算，「全部演奏」里分开列
     plays = sorted((r for i, r in enumerate(records) if i not in in_arena), key=lambda r: -r.timestamp)
-    arena = sorted(games, key=lambda g: -g.timestamp)
+    # 旧版仅在演奏记录中保存最大连击。判定一致时给页面补上，不改历史文件或缓存。
+    arena = list(games)
+    for j, i in matches.items():
+        g, r = games[j], records[i]
+        if g.good and g.max_combo is None and (g.perfect, g.great, g.good, g.bad, g.miss) == (
+            r.perfect, r.great, r.good, r.bad, r.miss
+        ):
+            arena[j] = replace(g, max_combo=r.max_combo)
+    arena.sort(key=lambda g: -g.timestamp)
     doing = {r["key"]: r for r in write_live(d)}  # 先于页面写：新页面读到的一定包括刚开始的这次、不包括刚结束的
     view = View(
         totals, unlocked, sessions, time.time() if now is None else now, title or library.title, running, plays, library, doing, arena,

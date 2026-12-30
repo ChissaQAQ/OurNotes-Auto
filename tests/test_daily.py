@@ -53,6 +53,7 @@ def load_items(name: str) -> list[OcrItem]:
 
 # 夹具 → 页面标题
 PAGES = {
+    "event_missions": "活动任务",
     "daily_studio": "录音室练习",
     "daily_studio_empty": "录音室练习",
     "daily_missions": "任务",
@@ -72,6 +73,7 @@ PAGES = {
 # 画面 -> [(点击位置, 下一个画面)]，点击落在 30px 内即触发
 ROUTES = {
     "home": [
+        ((1081, 650), "event_live_top"),
         ((1232, 515), "daily_studio"),
         ((1232, 243), "daily_missions"),
         ((1232, 340), "daily_pass"),
@@ -80,6 +82,9 @@ ROUTES = {
         ((1232, 150), "daily_gifts_empty"),
         ((690, 620), "shop_gems"),
     ],
+    "event_live_top": [((1142, 639), "event_global")],
+    "event_global": [((80, 377), "event_missions"), ((164, 40), "home")],
+    "event_missions": [((497, 655), "event_global")],
     "daily_missions": [((133, 206), "daily_missions_regular"), ((497, 655), "home")],
     "daily_missions_regular": [((146, 138), "daily_missions"), ((497, 655), "home")],
     "daily_pass": [((1165, 38), "daily_pass_missions"), ((164, 40), "home")],
@@ -242,6 +247,7 @@ def clock(monkeypatch):
     """假时钟：``_sleep`` 推进时间，等待循环不用真的等。"""
     now = [0.0]
     monkeypatch.setattr(daily, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr("ournotes_auto.nav.story.time", daily.time)
     return now
 
 
@@ -373,6 +379,28 @@ def test_tgw_unknown_purchase_dialog_is_cancelled(clock):
     taps = [p for s, p in game.taps if s == "unknown_buy"]
     assert len(taps) == 1 and math.dist(taps[0], (490, 570)) < 5
     assert game.state == "home"
+
+
+def test_global_event_skips_story_and_claims_all_event_missions_once(clock):
+    game = DailyGame("home", {"event_missions"})
+    nav = daily_nav(game, clock)
+    assert nav.run_daily(["event"]) == []
+    assert game.state == "home" and not game.claimed and clock[0] < 15
+    assert [p for s, p in game.taps if s == "event_global"] == [(164, 40)]
+    assert nav.run_daily(["event_missions"]) == []
+    assert game.state == "home" and game.claimed == ["event_missions"]
+    assert nav.run_daily(["event_missions"]) == []
+    assert [p for s, p in game.taps if s == "event_missions"] == [(790, 654), (497, 655), (497, 655)]
+
+
+def test_event_missions_does_not_tap_unknown_button(clock):
+    game = DailyGame("event_missions", {"event_missions"})
+    nav = daily_nav(game, clock)
+    nav.look()
+    nav._items = [it for it in nav._items if it.text != "一键领取"]
+    with pytest.raises(NavigationError, match="未识别"):
+        nav._claim("活动任务")
+    assert not game.taps
 
 
 def test_run_daily_claims_lit_buttons(clock):
@@ -527,6 +555,69 @@ def test_go_home_closes_home_talk(clock):
     nav.go_home()
     assert game.state == "home"
     assert game.taps == [("home_talk", (640, 600))]
+
+
+def test_special_mission_needs_days_and_claim_button():
+    title = OcrItem(225, 23, 315, 28, "New Year庆典 Vol.1 特别任务")
+    day = OcrItem(1197, 135, 42, 22, "1天")
+    claim = OcrItem(1010, 625, 100, 34, "一键领取")
+    assert page_title([title, day, claim]) == "限定任务"
+    assert page_title([title, day]) is None
+    assert page_title([title, claim]) is None
+    assert page_title([dataclasses.replace(title, text="特别任务"), dataclasses.replace(day, text="锁"), claim]) is None
+
+
+def test_mission_tabs_with_limited_and_hidden(clock):
+    game = DailyGame("daily_missions")
+    nav = daily_nav(game, clock)
+    tabs = ["每日", "限时", "常规", "乐曲解锁", "主页解锁", "隐藏"]
+    items = [OcrItem(218, 22, 54, 30, "任务")]
+    items.extend(OcrItem(90, 125 + i * 68, 86, 26, tab) for i, tab in enumerate(tabs))
+    game.read = lambda *a, **kw: items
+    nav.look()
+    nav._claim_tabs("任务", daily.MISSION_TABS)
+    assert [point for _, point in game.taps] == [(133, 138 + i * 68) for i in range(6)]
+
+
+@pytest.mark.parametrize("y", [466, 515])
+def test_studio_icon_moves_with_sidebar(y, clock):
+    game = DailyGame()
+    nav = daily_nav(game, clock)
+    nav.look()
+    icon = load_template(IMAGES / "home_studio.png")
+    h, w = icon.shape[:2]
+    left, top = 1232 - w // 2, y - h // 2
+    nav._frame[top : top + h, left : left + w] = icon
+    nav._frame = cv2.resize(nav._frame, (1920, 1080))
+    assert math.dist(nav._side_entry("录音室练习", 1), (1232, y)) < 3
+
+
+def test_pending_rewards_only_checks_task_badges(clock):
+    game = DailyGame()
+    nav = daily_nav(game, clock)
+    nav.look()
+    assert nav.pending_task_rewards() == []
+    for point in [(1254, 207), (1254, 287), (54, 305), (1254, 365)]:
+        cv2.circle(nav._frame, point, 11, (48, 48, 241), -1)
+    assert nav.pending_task_rewards() == ["missions", "pass", "limited"]
+    assert not game.taps
+
+
+def test_event_points_overlay_only_closes_with_all_markers(clock):
+    from ournotes_auto.nav.screens import Screen, classify, event_points_close
+
+    game = DailyGame()
+    nav = daily_nav(game, clock)
+    items = [
+        OcrItem(582, 240, 115, 28, "全服活动pt"),
+        OcrItem(917, 370, 61, 19, "达成奖励"),
+        OcrItem(578, 632, 122, 37, "点击关闭"),
+    ]
+    assert classify(items) is Screen.POPUP
+    for i in range(len(items)):
+        assert event_points_close(items[:i] + items[i + 1 :]) is None
+    assert nav._dismiss(classify(items), items)
+    assert game.taps == [("home", (639, 650))]
 
 
 def test_side_entry():

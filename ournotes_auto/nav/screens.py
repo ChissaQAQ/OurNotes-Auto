@@ -405,6 +405,15 @@ def next_button(items: list[OcrItem]) -> OcrItem | None:
     return find(items, "下一步", NEXT_ROI, exact=True) or find(items, "继续", NEXT_ROI, exact=True)
 
 
+def event_points_close(items: list[OcrItem]) -> OcrItem | None:
+    """进入活动时出现的全服进度浮层，只点底部关闭，不点右侧的达成奖励。"""
+    if find(items, "全服活动pt", (470, 200, 340, 100), exact=True) and find(
+        items, "达成奖励", (850, 310, 200, 125), exact=True
+    ):
+        return find(items, "点击关闭", CLOSE_ROI, exact=True)
+    return None
+
+
 def trial_popup_close(items: list[OcrItem]) -> OcrItem | None:
     """「试炼目标」或「试炼乐曲」累计分数盖在结算页上时，找底部的「点击关闭」。"""
     if any(find(items, title, TOP_CENTER_ROI, exact=True) for title in ("试炼目标", "EX试炼目标")):
@@ -506,7 +515,7 @@ def classify(items: list[OcrItem]) -> Screen:
         return arena
     if find(items, "ANKUP", RANK_UP_ROI) or find(items, "玩家等级", RANK_UP_ROI):
         return Screen.RANK_UP
-    if find(items, "关闭", CLOSE_ROI, exact=True) or trial_popup_close(items):
+    if find(items, "关闭", CLOSE_ROI, exact=True) or trial_popup_close(items) or event_points_close(items):
         return Screen.POPUP
     # 乐队确认页上点到综合能力打开的「综合能力详情」：左下「关闭」、右下「乐队强化」
     if find(items, "综合能力详情", POWER_TITLE_ROI) and find(items, "关闭", BOTTOM_LEFT_ROI, exact=True):

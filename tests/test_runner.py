@@ -86,6 +86,9 @@ class FakeNav:
         self.calls.append(f"daily:{','.join(jobs)}")
         return []
 
+    def pending_task_rewards(self):
+        return []
+
     def relogin(self):
         self.calls.append("relogin")
 
@@ -387,6 +390,37 @@ def test_no_sync_retries(tmp_path):
     stats = runner.run()
     assert stats.plays == 0 and stats.failures == 1
     assert "retry" not in nav.calls and nav.calls.count("result") == 1
+
+
+def test_unexpected_skip_retries_same_song_without_result_wait(tmp_path):
+    from ournotes_auto.runner import UnexpectedSkip
+
+    runner, nav, _ = make(tmp_path, fails=1)
+    runner.cfg.loop.max_plays = 1
+    runner.cfg.loop.max_failures = 1
+
+    def unexpected():
+        nav.calls.append("retry")
+        raise UnexpectedSkip("确认跳过")
+
+    nav.retry_live = unexpected
+    stats = runner.run()
+    assert stats.plays == 1 and stats.failures == 0
+    assert nav.calls == ["ensure:expert", "start:zero", "retry", "ensure:expert", "start:zero", "result", "leave"]
+
+
+def test_persistent_skip_cannot_retry_forever(tmp_path):
+    from ournotes_auto.runner import UnexpectedSkip
+
+    runner, nav, _ = make(tmp_path)
+    runner.cfg.loop.max_failures = 1
+
+    def stuck(lb_short):
+        raise UnexpectedSkip("确认跳过")
+
+    nav.start_live = stuck
+    stats = runner.run()
+    assert stats.failures == 1 and nav.calls == ["ensure:expert"] * 2
 
 
 def test_failed_retry_waits_out_song(tmp_path):
@@ -793,7 +827,19 @@ def test_wait_lb_resumes_same_song(tmp_path):
     assert calls[: len(expected)] == expected
 
 
-@pytest.mark.parametrize("cost,need", [(3, 3), (None, 1)])
+@pytest.mark.parametrize("top", [3, 4, 5])
+def test_idle_auto_waits_for_unlocked_cost_and_checks_balance(tmp_path, top):
+    seq = [(n, 60) for n in range(top)] + [(top, 60), (top - 1, None), (top, 60), (top, None)]
+    runner, nav, starts, statuses = idle(tmp_path, seq)
+    runner.cfg.game.lb_auto = True
+    runner.cfg.game.lb_cost = None
+    nav.effective_lb_cost = lambda n: min(n, top)
+    assert runner.run().plays == 3 and not statuses
+    assert len(runner.stop.waits) == top + 1 and nav.calls.count("lb_check") == 2
+    assert starts == ["stop"] * 4
+
+
+@pytest.mark.parametrize("cost,need", [(3, 3), (None, 4)])
 def test_trial_idle_retries_selected_song_after_recovery(tmp_path, cost, need):
     """试炼轮换时因 LB 耗尽没开打，恢复到固定档或自动档的门槛后仍打同一首。"""
     from ournotes_auto.sources import make_source
@@ -804,6 +850,7 @@ def test_trial_idle_retries_selected_song_after_recovery(tmp_path, cost, need):
     runner.cfg.loop.until_lb_empty = True
     runner.cfg.game.lb_cost = cost
     runner.cfg.game.lb_auto = cost is None
+    nav.effective_lb_cost = lambda n: min(n, 4)
     runner.source = make_source(runner.cfg)
     nav.next_challenge_song = lambda: nav.calls.append("rotate")
     stats = runner.run()
@@ -948,6 +995,29 @@ def test_idle_claims_studio_on_schedule(tmp_path):
     expected += ["ensure:expert", "start", "next:random", "ensure:expert", "start"]
     calls = [c for c in nav.calls if c not in ("result", "leave", "clear_status")]
     assert calls[: len(expected)] == expected
+
+
+@pytest.mark.parametrize("mode", ["pending", "none", "off", "due", "stopped", "error"])
+def test_studio_claim_checks_task_badges_without_rescheduling(tmp_path, mode):
+    runner, nav, _ = make(tmp_path)
+    runner.cfg.loop.wait_lb = True
+    runner.cfg.loop.studio_claim_hours = 4
+    runner.cfg.loop.daily_claim_time = "" if mode == "off" else "2:30"
+    due = runner.wall_clock() + (-1 if mode == "due" else 3600)
+    runner._next_daily = due
+
+    def badges():
+        assert mode in ("pending", "none", "error")
+        if mode == "error":
+            raise NavigationError("补领失败")
+        return ["missions", "pass"] if mode == "pending" else []
+
+    nav.pending_task_rewards = badges
+    if mode == "stopped":
+        runner.stop.set()
+    runner._claim_studio()
+    assert nav.calls == ["daily:studio"] + (["daily:missions,pass"] if mode == "pending" else [])
+    assert runner._next_daily == due
 
 
 def test_studio_claim_failure_keeps_playing(tmp_path):
@@ -1269,6 +1339,7 @@ def test_arena_plays_and_records(tmp_path):
     assert len(store.history()) == 2
     a = store.arena_history()
     assert len(a) == 2 and not store.records_path.samefile(store.arena_path)
+    assert a[0].max_combo == store.history()[0].max_combo == 1027
     assert (a[0].band, a[0].placement, a[0].ap_gain, a[0].ap_total, a[0].lb_cost) == ("mygo", 2, 15, 1015, 0)
     assert (a[0].title, a[0].music_id, a[0].played, a[0].score, a[0].perfect, a[0].great, a[0].miss) == ("诗超绊", 100008, True, 123, 1000, 27, 0)
 
@@ -1368,6 +1439,23 @@ def test_arena_plays_rough_sync(tmp_path):
     runner.cfg.loop.max_plays = 1
     runner.run()
     assert "retry" in nav.calls and runner.session.retries == [False, True]
+
+
+def test_arena_selected_first_read_failure_does_not_start_match(tmp_path):
+    runner, nav, store = make_arena(tmp_path, max_plays=1)
+    runner.cfg.loop.arena_band = "selected"
+    runner.cfg.loop.arena_bands = "mewtype,dumbrock"
+    runner.source = make_source(runner.cfg)
+
+    def failed_read():
+        assert not any(c.startswith("arena:") for c in nav.calls)
+        nav.arena_band = lambda: nav.band
+        nav.band = "dumbrock"
+        raise NavigationError("读队失败")
+
+    nav.arena_band = failed_read
+    assert runner.run().plays == 1
+    assert [a.band for a in store.arena_history()] == ["dumbrock"]
 
 
 def test_arena_selected_retries_same_band_before_matching(tmp_path):

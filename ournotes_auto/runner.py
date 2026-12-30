@@ -21,6 +21,7 @@ from .charts.catalog import Catalog, Song
 from .charts.model import Chart
 from .config import Config, parse_daily_time
 from .humanize import Humanizer
+from .nav.screens import LB_MAX_COST
 from .player.guard import LifeDepleted, PlayInterrupted
 from .player.session import PlayOutcome, PlaySession, SyncFailed
 from .player.sync import NoFirstNote, SyncTimeout
@@ -73,6 +74,14 @@ def next_daily_time(now: float, at: tuple[int, int]) -> float:
 
 class NavigationError(RuntimeError):
     pass
+
+
+class LiveNotStarted(NavigationError):
+    """确定仍在演出前的菜单中，不能按歌曲仍在播放等待结算。"""
+
+
+class UnexpectedSkip(LiveNotStarted):
+    """普通演出误入跳过弹窗，关闭后可重新确认本曲。"""
 
 
 class GameDateChanged(NavigationError):
@@ -222,6 +231,10 @@ class Navigator(Protocol):
 
     def run_daily(self, jobs) -> list[str]:
         """领取日常（``jobs`` 为 ``nav.daily.DAILY_JOBS`` 里的项目），返回出错的项目名，最后停在主界面。"""
+        ...
+
+    def pending_task_rewards(self) -> list[str]:
+        """收获回到主界面后，哪些任务入口有奖励红点。"""
         ...
 
     def relogin(self) -> None:
@@ -586,6 +599,7 @@ class Runner:
                     music_id=None if song is None else song.music_id,
                     played=outcome is not None,
                     score=None if rc is None else rc.score,
+                    max_combo=None if result is None else result.max_combo,
                     **({} if rc is None else {j: rc.counts.get(j) for j in JUDGEMENTS}),
                     **({} if result is None else {"timestamp": result.timestamp}),  # 统计按时间认出这局的演奏记录
                 )
@@ -688,7 +702,7 @@ class Runner:
                 self.frame_rate.add(self.session.last_fps)
             try:
                 self.nav.retry_live()
-            except ServerMaintenance:
+            except (ServerMaintenance, LiveNotStarted):
                 raise
             except NavigationError as e:
                 if interrupted or self.stop.is_set():
@@ -836,6 +850,21 @@ class Runner:
         self._next_claim = self.clock() + wait
         if not ok:
             logger.warning("录音室练习没领成，%.0f 分钟后再领", wait / 60)
+            return
+        # 上一次日常之后可能又打了多人演出。借收获回主页的机会补领，不改变每天的领取时间。
+        if not self.cfg.loop.wait_lb or self._daily_at is None or self.stop.is_set():
+            return
+        if self.wall_clock() >= self._daily_due():
+            return  # 接下来会完整领取一次日常
+        try:
+            if jobs := self.nav.pending_task_rewards():
+                logger.info("收获后发现任务红点，补领任务奖励")
+                self.nav.run_daily(jobs)
+        except (ScreenFrozen, ServerMaintenance):
+            raise
+        except (NavigationError, TimeoutError) as e:
+            if not self.stop.is_set():
+                logger.warning("收获后补领奖励失败，保留原定日常领取时间：%s", e)
 
     @property
     def _daily_at(self) -> tuple[int, int] | None:
@@ -940,10 +969,10 @@ class Runner:
         return ads_next(self.wall_clock())
 
     def _wait_lb(self) -> None:
-        """挂机：停在乐队确认页等 LB 恢复到每局消耗数（LB 少于它时每局奖励也少；``game.lb_auto`` 时恢复 1 个就打）。
+        """挂机：等 LB 恢复到每局消耗数。自动档按当前解锁的最大常规消耗等，不等「全部消耗」。
         每次醒来都重新进入乐队确认页：等待期间游戏可能日期变更、回到标题画面重新登录；
         到了定时领取录音室练习、日常的时间也会醒来去领，到了重跑前面任务的时间醒来退出。"""
-        cost = self.cfg.game.lb_cost
+        cost = LB_MAX_COST if self.cfg.game.lb_auto else self.cfg.game.lb_cost
         effective = getattr(self.nav, "effective_lb_cost", lambda want: want)
         last: int | None = -1
         while True:
@@ -954,11 +983,11 @@ class Runner:
                 raise NavigationError("已停止")
             self.nav.ensure_band_confirm(self.source.difficulty)
             held, left = self.nav.lb_status()
-            need = 1 if self.cfg.game.lb_auto else effective(cost)
+            need = effective(cost)
             if held is not None and held >= need:
                 # 顶栏的小字偶尔读错：继续前用弹窗核对（读多了会一开始又说用完，反复点 LIVE START）
                 held, _ = self.nav.lb_status(check=True)
-                need = 1 if self.cfg.game.lb_auto else effective(cost)
+                need = effective(cost)
             if held is not None and held >= need:
                 logger.info("LB 恢复到 %d 个，继续", held)
                 return
@@ -1193,10 +1222,11 @@ class Runner:
                 started = self.clock()
                 try:
                     result = self.play_once()
-                except GameDateChanged:
-                    # 不推进歌单。重新确认曲目、难度和 LB，只重试一次，连续换日仍按异常处理。
+                except (GameDateChanged, UnexpectedSkip) as e:
+                    # 不推进歌单。重新确认曲目、难度和 LB，只重试一次。
                     if self.stop.is_set():
                         break
+                    logger.info("%s，重新确认本曲", e)
                     self._check_rerun()
                     result = self.play_once()
                 finally:

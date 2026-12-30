@@ -118,20 +118,22 @@ def parse_arena_bands(value: str) -> tuple[str, ...]:
 
 class ArenaBands(_Source):
     """激奏舞台：转盘定歌，打 ``difficulty``（默认 EXPERT，#134），这里只选乐队。``current`` 不换；指定一个乐队时
-    每局前确认是它。``rotate`` 从当前乐队开始，``selected`` 从勾选的第一队开始，按游戏顺序每队打 ``games`` 局。"""
+    每局前确认是它。轮换优先从当前乐队开始，``selected`` 只在当前乐队未勾选或认不出时从首个勾选队开始。
+    按游戏顺序每队打 ``games`` 局。"""
 
     def __init__(self, band: str, games: int = 1, difficulty: str = "expert", bands: str = ""):
         self.difficulty = difficulty
         self.band = band
         self.games = max(1, games)
         self._rotation = parse_arena_bands(bands) if band == "selected" else ARENA_BANDS
-        self._current = self._rotation[0] if band == "selected" else None
+        self._current: str | None = None
         self._played = 0
 
     @property
     def required_band(self) -> str | None:
         """指定轮换时，匹配前必须确认仍在这一队。"""
-        return self._current if self.band == "selected" else None
+        # 首次读队失败也必须重试，不能让 Runner 直接匹配未勾选的乐队。
+        return (self._current or self._rotation[0]) if self.band == "selected" else None
 
     def advance(self, nav: Navigator, first: bool) -> bool:
         if self.band == "current":
@@ -141,7 +143,10 @@ class ArenaBands(_Source):
             return True
         if self._current is None:
             nav.ensure_band_confirm(self.difficulty)
-            self._current = nav.arena_band() or ARENA_BANDS[0]
+            current = nav.arena_band()
+            self._current = current if current in self._rotation else self._rotation[0]
+            if self.band == "selected" and current == self._current:
+                return True  # 匹配前还会按 required_band 复核
         elif self._played >= self.games:
             self._current = self._rotation[(self._rotation.index(self._current) + 1) % len(self._rotation)]
             self._played = 0

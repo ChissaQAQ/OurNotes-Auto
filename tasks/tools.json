@@ -1,6 +1,15 @@
 {
     "task": [
         {
+            "name": "预下载谱面",
+            "label": "$task.Prefetch",
+            "entry": "OurNotes_Prefetch",
+            "group": [
+                "tools"
+            ],
+            "description": "$task.Prefetch.desc"
+        },
+        {
             "name": "退出游戏",
             "label": "$task.Quit",
             "entry": "OurNotes_Quit",

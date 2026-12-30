@@ -39,7 +39,8 @@ RUN_TASKS = ("repeat", "clear_lb", "idle", "ap", "challenge", "trial", "trial_id
 FINISH_KEY = "finish_song_on_stop"  # 「停止时打完当前这首」开关（attach 里的键）：只对连续演奏的任务生效
 FINISH_SONG_MAX_S = 600.0  # 打完这首最多等这么久，还没结束就立即停止
 # 不重跑的任务：挂机本身、不打歌的（打开统计窗口会弹出窗口；退出游戏之后还得再启动）
-NO_RERUN = frozenset((*IDLE_TASKS, "quit", "records", "notify_test"))
+LOCAL_TASKS = ("records", "notify_test", "prefetch")  # 同 params.LOCAL_TASKS
+NO_RERUN = frozenset((*IDLE_TASKS, "quit", *LOCAL_TASKS))
 # 上一个任务结束这么久以后才开始的任务算新的一次运行（界面上又点了一次开始）；MXU 每次开始都启动新的 Agent
 RUN_GAP_S = 60.0
 LAUNCHED_ENV = "OURNOTES_LAUNCHED"  # 这次打开界面的时刻，演奏进程继承（和 charts/bdon.py 一致）
@@ -98,7 +99,7 @@ class RunHistory:
         options.pop("active_server", None)
         if task == "switch_server":
             self.server = str(attach.get("server_target", "")).strip().lower()
-        elif self.server and task not in ("records", "notify_test"):
+        elif self.server and task not in LOCAL_TASKS:
             options["active_server"] = self.server
         if task not in NO_RERUN:
             self.tasks.append((task, options))
@@ -106,7 +107,7 @@ class RunHistory:
 
     def prepare(self, task: str, attach: Mapping[str, Any]) -> bool:
         """切换未确认前不跑依赖它的任务。国际服账号失败不影响显式切到日服。"""
-        if task in ("records", "notify_test"):
+        if task in LOCAL_TASKS:
             return True
         if task == "switch_server":
             self.server_failed = True

@@ -593,12 +593,12 @@ def test_worker_args_daily():
     args = worker_args("daily", attach, {"device.instance": "1"})
     assert args == [
         "--set", "device.instance=1", "--set", "device.touch=mumu",
-        "daily", "--jobs", "studio,story,missions,pass,beginner,tgw,recruit,gifts",
+        "daily", "--jobs", "studio,story,event_missions,missions,pass,beginner,tgw,recruit,gifts",
     ]
-    jobs = ["studio", "story", "missions", "pass", "beginner", "tgw", "recruit", "gifts"]
+    jobs = ["studio", "story", "event_missions", "missions", "pass", "beginner", "tgw", "recruit", "gifts"]
     assert build_parser().parse_args(args).jobs == jobs
     # 旧资源的 attach 里没有后加的项目：不做
-    old = {k: v for k, v in attach.items() if k not in ("daily_event", "daily_recruit")}
+    old = {k: v for k, v in attach.items() if k not in ("daily_event", "daily_event_missions", "daily_recruit")}
     assert worker_args("daily", old, {})[-1] == "studio,story,missions,pass,beginner,tgw,gifts"
     with pytest.raises(ParamError, match="至少要选一项"):
         worker_args("daily", {"touch": "mumu", **{f"daily_{j}": False for j in DAILY_JOBS}}, {})
@@ -657,6 +657,9 @@ def test_agent_argv(mumu_root):
     assert "device.instance=1" in args.set
     # 本地任务不需要控制器：没连模拟器、连的不是 ADB 控制器都照样执行
     assert agent_argv({"task": "records"}) == ("records", ["--json-log", "--stdin-stop", "records"])
+    task, argv = agent_argv({"task": "prefetch"})
+    assert task == "prefetch" and argv == ["--json-log", "--stdin-stop", "charts", "prefetch"]
+    assert build_parser().parse_args(argv).func.__name__ == "cmd_charts_prefetch"
     assert agent_argv({"task": "records", "attach": {"debug_log": "Yes"}, "controller": {"type": "win32"}}) == (
         "records", ["--json-log", "--stdin-stop", "-v", "records"],
     )
@@ -918,6 +921,9 @@ def test_interface_tasks_match_agent():
     for path in sorted((ROOT / "resource" / "pipeline").glob("*.json")):
         pipeline.update(json.loads(path.read_text(encoding="utf-8")))
     defaults = pipeline[PARAM_NODE]["attach"]
+    assert options["DailyEventMissions"]["default_case"] == "Yes"
+    assert defaults["daily_event_missions"] is True
+    assert "DailyEventMissions" in next(t for t in tasks if t["entry"] == "OurNotes_Daily")["option"]
     assert options["GameLanguage"]["default_case"] == defaults["game_language"] == "auto"
     assert {c["name"] for c in options["GameLanguage"]["cases"]} == {"auto", "default", "ja", "ko"}
     assert {c["name"] for c in options["ServerTarget"]["cases"]} == {"intl", "jp"}

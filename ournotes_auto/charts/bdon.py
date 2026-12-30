@@ -155,13 +155,16 @@ def jacket_asset(manifest: Mapping[str, Any]) -> str | None:
 
 
 class BdonClient:
-    def __init__(self, cfg: ChartsConfig, session: requests.Session | None = None):
+    def __init__(self, cfg: ChartsConfig, session: requests.Session | None = None, *, prefetch: bool = False):
         self.cfg = cfg
         self.base = cfg.base_url.rstrip("/") + "/"
         self.cache = Path(cfg.cache_dir)
         self.http = session or requests.Session()
         self.http.headers["User-Agent"] = USER_AGENT  # Session 自带 python-requests 的，setdefault 换不掉
         self._noted_bundled_index = False  # 「先用随包附带的曲目列表」说过了
+        self.prefetch = prefetch  # 主动同步必须拿到最新索引和清单；演奏时仍可回退旧缓存
+        self._snapshot: tuple[dict[str, dict[str, Any]], float] | None = None
+        self.cache_writes = 0
 
     # —— 底层 ——
 
@@ -217,7 +220,11 @@ class BdonClient:
         if asset:
             self._verify(raw, asset)
         if rel == "charts.json":
-            _index(raw)
+            rows = _index(raw)["charts"]
+            if self.prefetch and (not rows or any(
+                not str(row["musicId"]).isdigit() or not isinstance(row.get("difficulty"), str) for row in rows
+            )):
+                raise ValueError("预下载索引为空或缺少曲目、难度")
         elif rel.startswith("manifests/"):
             _validate_manifest(raw)
         elif rel.startswith("assets/") and rel.endswith(".json"):
@@ -253,7 +260,7 @@ class BdonClient:
             if not outdated and (max_age_s is None or time.time() - path.stat().st_mtime < max_age_s):
                 return old
             if outdated or max_age_s:  # 过期了（不是强制刷新）：有旧的可用，只试一次；这次打开程序后主机失败过就先不下载
-                if self._is_down(url):
+                if not self.prefetch and self._is_down(url):
                     logger.info("%s 这次打开程序后下载失败过，先用过期缓存 %s，下次打开程序再下载", urlsplit(url).hostname, path)
                     return old
                 retries = 1
@@ -265,7 +272,7 @@ class BdonClient:
                 raw = decode(raw)
             self._validate(rel, raw, asset)
         except (ConnectionError, ChartNotFound, ValueError) as e:
-            if old is not None:
+            if old is not None and not self.prefetch:
                 logger.warning("使用过期缓存 %s", path)
                 return old
             if isinstance(e, ValueError) and not rel.startswith("jackets/"):
@@ -279,6 +286,7 @@ class BdonClient:
         try:
             tmp.write_bytes(raw)
             tmp.replace(path)
+            self.cache_writes += 1
         finally:
             with suppress(OSError):
                 tmp.unlink(missing_ok=True)
@@ -291,9 +299,15 @@ class BdonClient:
         ttl = 0.0 if refresh else self.cfg.index_ttl_hours * 3600
         try:
             # 有随包的那份可退：主机这次打开程序后下载失败过就不再等一遍
-            raw = self._cached("charts.json", self.base + "charts.json", max_age_s=ttl, optional=(BUNDLE / BUNDLE_INDEX).is_file())
+            optional = not self.prefetch and (BUNDLE / BUNDLE_INDEX).is_file()
+            raw = self._cached("charts.json", self.base + "charts.json", max_age_s=ttl, optional=optional)
             data = json.loads(raw)
+            if self.prefetch:
+                # 一轮同步只解析一次索引，避免逐张重读整份列表。
+                self._snapshot = chart_entries(data), (self.cache / "charts.json").stat().st_mtime
         except (ConnectionError, ChartNotFound):
+            if self.prefetch:
+                raise
             data = bundled_index()
             if data is None:
                 raise
@@ -307,6 +321,8 @@ class BdonClient:
     def _known(self) -> tuple[dict[str, dict[str, Any]], float | None]:
         """手头的曲目列表里各张谱面的条目（不为这个联网）和这份列表下载的时刻：缓存里的那份；缓存里没有时是随整包
         附带的那份（时刻为 None）。"""
+        if self._snapshot is not None:
+            return self._snapshot
         path = self.cache / "charts.json"
         try:
             when: float | None = path.stat().st_mtime
@@ -338,16 +354,21 @@ class BdonClient:
         except OSError:
             return False  # 没有缓存：照常下载
         entries, listed_at = self._known()
-        want = (entries.get(key) or {}).get("bytes")
+        entry = entries.get(key) or {}
+        want = entry.get("bytes")
         if listed_at is None or cached_at >= listed_at or not isinstance(want, int):
             return False
         try:
-            files = json.loads(path.read_bytes()).get("files", {})
+            manifest = json.loads(path.read_bytes())
+            files = manifest.get("files", {})
             outdated = sum(f.get("size", 0) for f in files.values()) != want
+            if self.prefetch:
+                meta = manifest.get("chart") or {}
+                outdated |= any(meta[k] != entry[k] for k in SAME_CHART if k != "bytes" and k in meta and k in entry)
         except (OSError, ValueError, AttributeError, TypeError):
             outdated = True  # 读不了的清单：重新下载
         if outdated:
-            logger.info("谱面站重新生成过 %s，重新下载它的清单", key)
+            logger.log(logging.DEBUG if self.prefetch else logging.INFO, "谱面站重新生成过 %s，重新下载它的清单", key)
         return outdated
 
     def asset(self, name: str, *, size: int | None = None, stored: int | None = None) -> bytes:

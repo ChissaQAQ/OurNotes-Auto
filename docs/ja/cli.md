@@ -54,7 +54,7 @@ ournotes-auto run --arena --arena-band rotate --arena-games 2 -n 10   # 撃奏�
 ournotes-auto run --arena --arena-band mygo --until-lb-empty --lb-cost 3   # 撃奏アリーナ：MyGO!!!!! に切り替えて、LB がなくなるまでプレイ
 ournotes-auto run --arena --until-lb-empty --wait-lb --lb-cost 3   # 放置周回（撃奏アリーナ）：LB がなくなったら撃奏アリーナのトップで 3 まで回復を待って続行
 
-# ゲームを起動してホーム画面に入る。デイリー報酬を受け取る（デフォルトではストーリー閲覧・イベントストーリー以外の 7 項目をすべて受け取り、--jobs で一部だけ実行）
+# ゲームを起動し、ストーリーとイベントストーリーを除くすべてのデイリー報酬を受け取る。--jobs で項目を指定可能
 ournotes-auto start
 ournotes-auto quit   # ゲームを終了（エミュレーターは閉じない）。ゲームが起動していなければ何もしない
 ournotes-auto switch-account user_123   # 現在のアカウントからログアウトし、ログイン履歴からアカウント名に user_123 を含むアカウントを選んでログインし、ホーム画面に入る
@@ -62,6 +62,7 @@ ournotes-auto daily
 ournotes-auto daily --jobs studio,missions,pass,limited,beginner,tgw,recruit,gifts   # スタジオ練習、ミッション、パス、期間限定ミッション、ビギナーミッション、T.G.W CARD、無料ガチャ、プレゼントボックス
 ournotes-auto daily --jobs story   # 未読のバンド / アナザー / 絆ストーリーをスキップ（明示したときだけ実行）
 ournotes-auto daily --jobs event   # 期間限定イベントの未読のイベントストーリー / アナザーストーリーをスキップ（明示したときだけ実行）
+ournotes-auto daily --jobs event_missions   # イベントミッションのデイリーと通常の報酬を一括受取
 ournotes-auto ads                  # 広告を見て毎日の報酬を受け取る：CM ガチャ（3 回）、LIVE BOOST の回復（2 回）、スタジオ練習 SKIP（1 回）。ゲームで広告が再生できることが必要
 ournotes-auto ads --jobs lb        # 一部だけ実行：recruit は CM ガチャ、lb は LIVE BOOST の回復、studio はスタジオ練習 SKIP
 ournotes-auto ads --studio-band mygo  # スタジオ練習 SKIP を使うバンド：highest は練習 Lv が一番高いバンド（デフォルト）、mygo、avemujica、mewtype、millsage、dumbrock
